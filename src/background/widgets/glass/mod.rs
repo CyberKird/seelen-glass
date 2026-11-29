@@ -246,6 +246,12 @@ impl Engine {
     fn set_layer(&mut self, webview: isize, layer: GlassLayer) {
         if let Some(surface) = self.surfaces.get_mut(&webview) {
             if surface.layer != layer {
+                if surface.layer.shapes.len() != layer.shapes.len() {
+                    log::debug!(
+                        "liquid glass: {webview:#x} now has {} shape(s)",
+                        layer.shapes.len()
+                    );
+                }
                 surface.layer = layer;
                 surface.dirty = true;
                 surface.last_change = Instant::now();
@@ -256,6 +262,10 @@ impl Engine {
         if layer.shapes.is_empty() {
             return;
         }
+        log::debug!(
+            "liquid glass: new surface {webview:#x} with {} shape(s)",
+            layer.shapes.len()
+        );
         match self.create_plate() {
             Ok(plate) => {
                 let now = Instant::now();
@@ -504,23 +514,23 @@ impl Engine {
             surface.dirty = true;
         }
 
-        // the strip that has to be read: the shapes plus room for the bent rim
+        // The strip that has to be read: the shapes plus room for the bent rim,
+        // over the full height of the widget window. Widgets slide their content
+        // inside a fixed window (dock auto-hide), so with the full height the
+        // backdrop stays valid during the whole slide and only the shapes have
+        // to be redrawn, at full frame rate and without any capture.
         let mut region = RECT {
             left: i32::MAX,
-            top: i32::MAX,
+            top: rect.top,
             right: i32::MIN,
-            bottom: i32::MIN,
+            bottom: rect.bottom,
         };
         for (shape, r) in &shapes {
             let pad = (shape.bevel * dpr * shape.refraction.abs() * 1.6 + 4.0).ceil() as i32;
             region.left = region.left.min(rect.left + r[0] as i32 - pad);
-            region.top = region.top.min(rect.top + r[1] as i32 - pad);
             region.right = region
                 .right
                 .max(rect.left + (r[0] + r[2]).ceil() as i32 + pad);
-            region.bottom = region
-                .bottom
-                .max(rect.top + (r[1] + r[3]).ceil() as i32 + pad);
         }
         if let Some(monitor) = monitor_rect(webview) {
             region.left = region.left.max(monitor.left);
@@ -534,7 +544,8 @@ impl Engine {
         }
 
         let region_changed = !rect_eq(&region, &surface.region);
-        let capture_due = now >= surface.next_capture || region_changed || surface.dirty;
+        let capture_due =
+            now >= surface.next_capture || region_changed || surface.backdrop.is_none();
         let mut fresh: Option<Frame> = None;
         if capture_due {
             if let Some(frame) = self.magnifier.capture(region) {

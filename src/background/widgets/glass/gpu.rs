@@ -530,7 +530,7 @@ impl Gpu {
             self.ctx.Draw(3, 0);
             self.ctx.PSSetShaderResources(0, Some(&[None, None]));
             self.ctx.OMSetRenderTargets(None, None);
-            presenter.swap.Present(1, DXGI_PRESENT(0)).ok()?;
+            presenter.swap.Present(0, DXGI_PRESENT(0)).ok()?;
         }
         Ok(())
     }
