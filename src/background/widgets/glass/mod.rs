@@ -21,7 +21,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use seelen_core::state::{GlassLayer, GlassShape};
+use seelen_core::state::{GlassLayer, GlassMotion, GlassShape};
 use windows::{
     Win32::{
         Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM},
@@ -128,6 +128,8 @@ struct Surface {
     next_capture: Instant,
     dirty: bool,
     shown: bool,
+    /// when the current layer arrived, the clock of its motion
+    layer_at: Instant,
 }
 
 struct Engine {
@@ -137,6 +139,8 @@ struct Engine {
     excluded_at: Option<Instant>,
     started: Instant,
     shader_stamp: Option<std::time::SystemTime>,
+    /// some surface is replaying a motion: pace the loop on the compositor
+    animating: bool,
 }
 
 fn rect_eq(a: &RECT, b: &RECT) -> bool {
@@ -210,6 +214,7 @@ impl Engine {
             excluded_at: None,
             started: Instant::now(),
             shader_stamp: shader_stamp(),
+            animating: false,
         })
     }
 
@@ -232,7 +237,15 @@ impl Engine {
                 }
             }
 
+            self.animating = false;
             let next = self.tick();
+            if self.animating {
+                // one frame per composition, in step with the webview's own transition
+                unsafe {
+                    let _ = windows::Win32::Graphics::Dwm::DwmFlush();
+                }
+                continue;
+            }
             let timeout = match next {
                 Some(at) => at.saturating_duration_since(Instant::now()).as_millis() as u32,
                 None => u32::MAX, // INFINITE: nothing on screen, nothing to do
@@ -253,6 +266,7 @@ impl Engine {
                     );
                 }
                 surface.layer = layer;
+                surface.layer_at = Instant::now();
                 surface.dirty = true;
                 surface.last_change = Instant::now();
                 surface.next_capture = Instant::now();
@@ -284,6 +298,7 @@ impl Engine {
                         next_capture: now,
                         dirty: true,
                         shown: false,
+                        layer_at: now,
                     },
                 );
                 self.excluded_at = None;
@@ -443,6 +458,10 @@ impl Engine {
         } else {
             1.0
         };
+        let (offset, moving) = match &surface.layer.motion {
+            Some(motion) => motion_offset(motion, now.duration_since(surface.layer_at)),
+            None => ([0.0, 0.0], false),
+        };
         let shapes: Vec<(GlassShape, [f32; 4])> = surface
             .layer
             .shapes
@@ -451,7 +470,12 @@ impl Engine {
             .map(|s| {
                 (
                     s.clone(),
-                    [s.x * dpr, s.y * dpr, s.width * dpr, s.height * dpr],
+                    [
+                        (s.x + offset[0]) * dpr,
+                        (s.y + offset[1]) * dpr,
+                        s.width * dpr,
+                        s.height * dpr,
+                    ],
                 )
             })
             .filter(|(_, r)| {
@@ -586,7 +610,7 @@ impl Engine {
             surface.region = region;
         }
 
-        let must_draw = fresh.is_some() || surface.dirty || !surface.shown;
+        let must_draw = fresh.is_some() || surface.dirty || !surface.shown || moving;
         if must_draw && surface.backdrop.is_some() {
             match &mut surface.presenter {
                 Some(presenter) => self.gpu.resize(presenter, width, height)?,
@@ -638,7 +662,75 @@ impl Engine {
             self.magnifier.recycle(frame);
         }
 
+        if moving {
+            self.animating = true;
+            return Ok(Some(now));
+        }
         Ok(Some(surface.next_capture))
+    }
+}
+
+/// Where a CSS transform transition is now, replayed from what the widget sent.
+fn motion_offset(motion: &GlassMotion, since_sent: Duration) -> ([f32; 2], bool) {
+    let duration = motion.duration_ms.max(1.0);
+    let progress = (motion.progress + since_sent.as_secs_f32() * 1000.0 / duration).clamp(0.0, 1.0);
+    let eased = cubic_bezier(motion.easing, progress);
+    let at = [
+        motion.from[0] + (motion.to[0] - motion.from[0]) * eased,
+        motion.from[1] + (motion.to[1] - motion.from[1]) * eased,
+    ];
+    (at, progress < 1.0)
+}
+
+/// CSS cubic-bezier(x1, y1, x2, y2) evaluated at time x.
+fn cubic_bezier([x1, y1, x2, y2]: [f32; 4], x: f32) -> f32 {
+    if x <= 0.0 || x >= 1.0 {
+        return x.clamp(0.0, 1.0);
+    }
+    let curve = |a: f32, b: f32, t: f32| {
+        let u = 1.0 - t;
+        3.0 * u * u * t * a + 3.0 * u * t * t * b + t * t * t
+    };
+    // Newton on x(t) = x, with bisection as a safety net
+    let mut t = x;
+    for _ in 0..8 {
+        let dx = curve(x1, x2, t) - x;
+        if dx.abs() < 1e-5 {
+            return curve(y1, y2, t);
+        }
+        let u = 1.0 - t;
+        let slope = 3.0 * u * u * x1 + 6.0 * u * t * (x2 - x1) + 3.0 * t * t * (1.0 - x2);
+        if slope.abs() < 1e-6 {
+            break;
+        }
+        t = (t - dx / slope).clamp(0.0, 1.0);
+    }
+    let (mut lo, mut hi) = (0.0, 1.0);
+    for _ in 0..24 {
+        t = (lo + hi) * 0.5;
+        if curve(x1, x2, t) < x {
+            lo = t;
+        } else {
+            hi = t;
+        }
+    }
+    curve(y1, y2, t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cubic_bezier;
+
+    #[test]
+    fn cubic_bezier_matches_css_keywords() {
+        let linear = [0.0, 0.0, 1.0, 1.0];
+        assert!((cubic_bezier(linear, 0.3) - 0.3).abs() < 1e-3);
+        let ease_in_out = [0.42, 0.0, 0.58, 1.0];
+        assert!((cubic_bezier(ease_in_out, 0.5) - 0.5).abs() < 1e-3);
+        assert!(cubic_bezier(ease_in_out, 0.1) < 0.1);
+        assert!(cubic_bezier(ease_in_out, 0.9) > 0.9);
+        assert_eq!(cubic_bezier(ease_in_out, 0.0), 0.0);
+        assert_eq!(cubic_bezier(ease_in_out, 1.0), 1.0);
     }
 }
 

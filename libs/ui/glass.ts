@@ -1,5 +1,5 @@
 import { invoke, SeelenCommand } from "@seelen-ui/lib";
-import type { GlassLayer, GlassShape } from "@seelen-ui/lib/types";
+import type { GlassLayer, GlassMotion, GlassShape } from "@seelen-ui/lib/types";
 
 /**
  * Liquid glass reporter.
@@ -59,8 +59,72 @@ export function startLiquidGlass(selector: string): void {
     return opacity;
   };
 
-  const measure = (): GlassShape[] => {
+  /** translation part of a computed `transform` ("none", matrix(), matrix3d()) */
+  const translation = (transform: string | null | undefined): [number, number] => {
+    if (!transform || transform === "none") return [0, 0];
+    const values = transform.match(/-?[\d.e+-]+/g)?.map(Number) ?? [];
+    if (transform.startsWith("matrix3d")) return [values[12] ?? 0, values[13] ?? 0];
+    if (transform.startsWith("matrix")) return [values[4] ?? 0, values[5] ?? 0];
+    const translate = transform.match(/translate[XY3d]*\(([^)]*)\)/);
+    if (translate) {
+      const [x = 0, y = 0] = translate[1]!.split(",").map((v) => parseFloat(v) || 0);
+      return transform.includes("translateY") ? [0, x] : [x, y];
+    }
+    return [0, 0];
+  };
+
+  const EASINGS: Record<string, [number, number, number, number]> = {
+    linear: [0, 0, 1, 1],
+    ease: [0.25, 0.1, 0.25, 1],
+    "ease-in": [0.42, 0, 1, 1],
+    "ease-out": [0, 0, 0.58, 1],
+    "ease-in-out": [0.42, 0, 0.58, 1],
+  };
+  const easing = (value: string): [number, number, number, number] => {
+    const bezier = value.match(/cubic-bezier\(([^)]*)\)/);
+    if (bezier) {
+      const [a = 0, b = 0, c = 1, d = 1] = bezier[1]!.split(",").map(Number);
+      return [a, b, c, d];
+    }
+    return EASINGS[value.trim()] ?? EASINGS.ease!;
+  };
+
+  /**
+   * A transform transition running on the element or one of its ancestors.
+   * Returned with the translation it has right now, so the shape can be
+   * reported without it and the engine can replay the slide on its own clock.
+   */
+  const runningSlide = (el: Element): { motion: GlassMotion; current: [number, number] } | null => {
+    for (let node: Element | null = el; node; node = node.parentElement) {
+      for (const animation of node.getAnimations()) {
+        if (!(animation instanceof CSSTransition) || animation.transitionProperty !== "transform") {
+          continue;
+        }
+        if (animation.playState !== "running" && !animation.pending) continue;
+        const effect = animation.effect as KeyframeEffect | null;
+        if (!effect) continue;
+        const frames = effect.getKeyframes();
+        const timing = effect.getComputedTiming();
+        const duration = Number(timing.duration) || 0;
+        if (frames.length < 2 || duration <= 0) continue;
+        return {
+          motion: {
+            from: translation(frames[0]!.transform as string),
+            to: translation(frames[frames.length - 1]!.transform as string),
+            durationMs: duration,
+            progress: timing.progress ?? 0,
+            easing: easing(effect.getTiming().easing ?? "ease"),
+          },
+          current: translation(getComputedStyle(node).transform),
+        };
+      }
+    }
+    return null;
+  };
+
+  const measure = (): { shapes: GlassShape[]; motion: GlassMotion | null } => {
     const shapes: GlassShape[] = [];
+    let motion: GlassMotion | null = null;
     for (const el of Array.from(document.querySelectorAll(selector))) {
       const style = getComputedStyle(el);
       if (style.getPropertyValue("--liquid-glass").trim() !== "on") continue;
@@ -69,9 +133,16 @@ export function startLiquidGlass(selector: string): void {
       const opacity = effectiveOpacity(el);
       if (opacity <= 0.01) continue;
       const round = (v: number) => Math.round(v * 100) / 100;
+      // while sliding, report the shape without the slide and hand the slide over
+      let [dx, dy] = [0, 0];
+      const slide: ReturnType<typeof runningSlide> = motion ? null : runningSlide(el);
+      if (slide) {
+        motion = slide.motion;
+        [dx, dy] = slide.current;
+      }
       shapes.push({
-        x: round(rect.x),
-        y: round(rect.y),
+        x: round(rect.x - dx),
+        y: round(rect.y - dy),
         width: round(rect.width),
         height: round(rect.height),
         radius: parseFloat(style.borderTopLeftRadius) || 0,
@@ -85,18 +156,29 @@ export function startLiquidGlass(selector: string): void {
         lightAngle: num(style, "--liquid-glass-light-angle", -35),
       });
     }
-    return shapes;
+    return { shapes, motion };
   };
 
   const flush = () => {
     frameRequested = false;
-    const layer: GlassLayer = { dpr: globalThis.devicePixelRatio || 1, shapes: measure() };
-    const serialized = JSON.stringify(layer);
-    if (serialized !== lastSent) {
-      lastSent = serialized;
+    const { shapes, motion } = measure();
+    const layer: GlassLayer = { dpr: globalThis.devicePixelRatio || 1, shapes, motion };
+    // a slide in progress is sent once: its progress moves every frame but the
+    // engine replays it on its own, so progress is left out of the comparison
+    const key = JSON.stringify({ ...layer, motion: motion && { ...motion, progress: 0 } });
+    if (key !== lastSent) {
+      lastSent = key;
       invoke(SeelenCommand.SetSelfGlass, { layer }).catch(() => {});
     }
     if (animating > 0) schedule();
+  };
+
+  /** only motion that can move or resize a glass element is worth following */
+  const affectsGlass = (event: Event): boolean => {
+    const target = event.target;
+    if (!(target instanceof Element)) return false;
+    if (target.matches(selector)) return true;
+    return Array.from(document.querySelectorAll(selector)).some((el) => target.contains(el));
   };
 
   const schedule = () => {
@@ -107,12 +189,14 @@ export function startLiquidGlass(selector: string): void {
 
   // While anything animates, follow it frame by frame; stop shortly after the
   // last transition/animation ends (end events can go missing on interrupts).
-  const startMotion = () => {
+  const startMotion = (event: Event) => {
+    if (!affectsGlass(event)) return;
     animating++;
     clearTimeout(settleTimer);
     schedule();
   };
-  const endMotion = () => {
+  const endMotion = (event: Event) => {
+    if (!affectsGlass(event)) return;
     animating = Math.max(0, animating - 1);
     clearTimeout(settleTimer);
     settleTimer = setTimeout(() => {

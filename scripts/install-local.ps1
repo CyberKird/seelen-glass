@@ -33,8 +33,18 @@ while ((Get-Date) -lt $deadline -and ($running | Where-Object { Get-Process -Id 
 foreach ($process in $running) { Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue }
 
 New-Item -ItemType Directory -Force -Path $Destination | Out-Null
+Get-ChildItem $Destination -Filter "*.old*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 foreach ($file in "seelen-ui.exe", "slu-service.exe", "slu.exe", "sluhk.dll", "SHA256SUMS", "SHA256SUMS.sig") {
-    Copy-Item (Join-Path $source $file) $Destination -Force
+    $target = Join-Path $Destination $file
+    if (Test-Path $target) {
+        try {
+            Remove-Item $target -Force
+        } catch {
+            # in use (the service keeps running): a running file can still be renamed
+            Rename-Item $target "$file.old$([DateTime]::Now.Ticks)" -Force
+        }
+    }
+    Copy-Item (Join-Path $source $file) $target -Force
 }
 $static = Join-Path $Destination "static"
 if (Test-Path $static) { Remove-Item $static -Recurse -Force }
