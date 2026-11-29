@@ -1,6 +1,7 @@
 import { getRootContainer } from "libs/ui/react/utils/index.ts";
 import { mount } from "svelte";
 import App from "./App.svelte";
+import { startLiquidGlass } from "libs/ui/glass.ts";
 import { Widget } from "@seelen-ui/lib";
 
 import "./styles/variables.css";
@@ -12,3 +13,5 @@ await Widget.getCurrent().init();
 mount(App, {
   target: getRootContainer(),
 });
+
+startLiquidGlass(".ft-bar");

@@ -435,6 +435,10 @@ slu_commands_declaration! {
         @webview()
         @fallible()
         set_self_z_order(z_order: ZOrder),
+    SetSelfGlass =
+        @webview()
+        @fallible()
+        set_self_glass(layer: GlassLayer),
     RequestFocus =
         @webview()
         @fallible()

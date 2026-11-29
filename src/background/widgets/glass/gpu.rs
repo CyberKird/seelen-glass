@@ -1,0 +1,543 @@
+//! Direct3D 11 + DirectComposition side of the glass engine.
+//!
+//! One device is shared by every glass surface. Each surface owns a flip-model
+//! swap chain bound to its click-through plate window through DirectComposition
+//! (premultiplied alpha, so everything outside the shapes stays see-through),
+//! plus the backdrop texture and a small frost (blur) chain.
+
+use windows::{
+    Win32::{
+        Foundation::{HMODULE, HWND},
+        Graphics::{
+            Direct3D::{
+                D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0,
+                D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
+                Fxc::{D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile},
+                ID3DBlob,
+            },
+            Direct3D11::*,
+            DirectComposition::{
+                DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget,
+                IDCompositionVisual,
+            },
+            Dxgi::{
+                Common::*, CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_PRESENT,
+                DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
+                DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice,
+                IDXGIFactory2, IDXGISwapChain1,
+            },
+        },
+    },
+    core::{Interface, PCSTR, s},
+};
+
+use crate::error::Result;
+
+const SHADER_SOURCE: &str = include_str!("glass.hlsl");
+
+/// Optional override of the shader, read at runtime so the look can be tuned
+/// without rebuilding: %APPDATA%\com.seelen.seelen-ui\liquid-glass.hlsl
+pub fn override_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("APPDATA").map(|appdata| {
+        std::path::PathBuf::from(appdata)
+            .join("com.seelen.seelen-ui")
+            .join("liquid-glass.hlsl")
+    })
+}
+
+fn shader_source() -> String {
+    override_path()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .filter(|source| source.contains("ps_glass"))
+        .unwrap_or_else(|| SHADER_SOURCE.to_owned())
+}
+pub const MAX_SHAPES: usize = 8;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct FrameConstants {
+    pub window_origin: [f32; 2],
+    pub region_origin: [f32; 2],
+    pub region_size: [f32; 2],
+    pub shape_count: f32,
+    pub time: f32,
+    pub rects: [[f32; 4]; MAX_SHAPES],
+    pub geo: [[f32; 4]; MAX_SHAPES],
+    pub look: [[f32; 4]; MAX_SHAPES],
+    pub tints: [[f32; 4]; MAX_SHAPES],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct BlurConstants {
+    texel: [f32; 2],
+    pad: [f32; 2],
+}
+
+pub struct Gpu {
+    device: ID3D11Device,
+    ctx: ID3D11DeviceContext,
+    factory: IDXGIFactory2,
+    pub dcomp: IDCompositionDevice,
+    vs: ID3D11VertexShader,
+    ps_down: ID3D11PixelShader,
+    ps_up: ID3D11PixelShader,
+    ps_glass: ID3D11PixelShader,
+    sampler: ID3D11SamplerState,
+    cb_frame: ID3D11Buffer,
+    cb_blur: ID3D11Buffer,
+}
+
+/// A render target that can also be sampled.
+struct Target {
+    width: u32,
+    height: u32,
+    rtv: ID3D11RenderTargetView,
+    srv: ID3D11ShaderResourceView,
+}
+
+/// The backdrop of one surface: the captured pixels and their frosted copy.
+pub struct Backdrop {
+    width: u32,
+    height: u32,
+    rgba: bool,
+    sharp: ID3D11Texture2D,
+    sharp_srv: ID3D11ShaderResourceView,
+    /// down chain (1/2, 1/4, 1/8) followed by the up chain (1/4, 1/2)
+    chain: Vec<Target>,
+}
+
+/// The swap chain shown on a plate window.
+pub struct Presenter {
+    width: u32,
+    height: u32,
+    swap: IDXGISwapChain1,
+    rtv: Option<ID3D11RenderTargetView>,
+    _target: IDCompositionTarget,
+    _visual: IDCompositionVisual,
+}
+
+fn compile(source: &str, entry: PCSTR, target: PCSTR) -> Result<ID3DBlob> {
+    let mut code: Option<ID3DBlob> = None;
+    let mut errors: Option<ID3DBlob> = None;
+    let result = unsafe {
+        D3DCompile(
+            source.as_ptr() as _,
+            source.len(),
+            s!("glass.hlsl"),
+            None,
+            None,
+            entry,
+            target,
+            D3DCOMPILE_OPTIMIZATION_LEVEL3,
+            0,
+            &mut code,
+            Some(&mut errors),
+        )
+    };
+    if let Err(err) = result {
+        let message = errors
+            .map(|blob| unsafe {
+                let bytes = std::slice::from_raw_parts(
+                    blob.GetBufferPointer() as *const u8,
+                    blob.GetBufferSize(),
+                );
+                String::from_utf8_lossy(bytes).into_owned()
+            })
+            .unwrap_or_default();
+        return Err(format!("glass shader failed to compile: {err:?} {message}").into());
+    }
+    code.ok_or_else(|| "glass shader produced no code".into())
+}
+
+type Shaders = (
+    ID3D11VertexShader,
+    ID3D11PixelShader,
+    ID3D11PixelShader,
+    ID3D11PixelShader,
+);
+
+fn build_shaders(device: &ID3D11Device, source: &str) -> Result<Shaders> {
+    unsafe {
+        let vs_blob = compile(source, s!("vs_main"), s!("vs_5_0"))?;
+        let mut vs = None;
+        device.CreateVertexShader(blob_bytes(&vs_blob), None, Some(&mut vs))?;
+        let pixel = |entry: PCSTR| -> Result<ID3D11PixelShader> {
+            let blob = compile(source, entry, s!("ps_5_0"))?;
+            let mut ps = None;
+            device.CreatePixelShader(blob_bytes(&blob), None, Some(&mut ps))?;
+            Ok(ps.ok_or("no pixel shader")?)
+        };
+        Ok((
+            vs.ok_or("no vertex shader")?,
+            pixel(s!("ps_down"))?,
+            pixel(s!("ps_up"))?,
+            pixel(s!("ps_glass"))?,
+        ))
+    }
+}
+
+fn blob_bytes(blob: &ID3DBlob) -> &[u8] {
+    unsafe {
+        std::slice::from_raw_parts(blob.GetBufferPointer() as *const u8, blob.GetBufferSize())
+    }
+}
+
+impl Gpu {
+    pub fn new() -> Result<Self> {
+        unsafe {
+            let mut device: Option<ID3D11Device> = None;
+            let mut ctx: Option<ID3D11DeviceContext> = None;
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                Some(&[D3D_FEATURE_LEVEL_11_0]),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut ctx),
+            )?;
+            let device = device.ok_or("no d3d11 device")?;
+            let ctx = ctx.ok_or("no d3d11 context")?;
+
+            let dxgi_device: IDXGIDevice = device.cast()?;
+            let factory: IDXGIFactory2 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
+            let dcomp: IDCompositionDevice = DCompositionCreateDevice(&dxgi_device)?;
+
+            let (vs, ps_down, ps_up, ps_glass) = match build_shaders(&device, &shader_source()) {
+                Ok(shaders) => shaders,
+                // a broken override must never take the glass down: fall back to the built-in one
+                Err(_) => build_shaders(&device, SHADER_SOURCE)?,
+            };
+
+            let sampler_desc = D3D11_SAMPLER_DESC {
+                Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+                AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
+                AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
+                AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+                MaxLOD: f32::MAX,
+                ..Default::default()
+            };
+            let mut sampler = None;
+            device.CreateSamplerState(&sampler_desc, Some(&mut sampler))?;
+
+            let cb = |size: usize| -> Result<ID3D11Buffer> {
+                let desc = D3D11_BUFFER_DESC {
+                    ByteWidth: size.div_ceil(16) as u32 * 16,
+                    Usage: D3D11_USAGE_DYNAMIC,
+                    BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+                    CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
+                    ..Default::default()
+                };
+                let mut buffer = None;
+                device.CreateBuffer(&desc, None, Some(&mut buffer))?;
+                Ok(buffer.ok_or("no constant buffer")?)
+            };
+            let cb_frame = cb(std::mem::size_of::<FrameConstants>())?;
+            let cb_blur = cb(std::mem::size_of::<BlurConstants>())?;
+
+            Ok(Self {
+                device,
+                ctx,
+                factory,
+                dcomp,
+                vs,
+                ps_down,
+                ps_up,
+                ps_glass,
+                sampler: sampler.ok_or("no sampler")?,
+                cb_frame,
+                cb_blur,
+            })
+        }
+    }
+
+    /// Recompiles the shader from the override file (or the built-in one).
+    pub fn reload_shaders(&mut self) -> Result<()> {
+        let (vs, ps_down, ps_up, ps_glass) = build_shaders(&self.device, &shader_source())?;
+        self.vs = vs;
+        self.ps_down = ps_down;
+        self.ps_up = ps_up;
+        self.ps_glass = ps_glass;
+        Ok(())
+    }
+
+    fn write_buffer<T: Copy>(&self, buffer: &ID3D11Buffer, value: &T) -> Result<()> {
+        unsafe {
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            self.ctx
+                .Map(buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))?;
+            std::ptr::copy_nonoverlapping(
+                value as *const T as *const u8,
+                mapped.pData as *mut u8,
+                std::mem::size_of::<T>(),
+            );
+            self.ctx.Unmap(buffer, 0);
+        }
+        Ok(())
+    }
+
+    fn target(&self, width: u32, height: u32) -> Result<Target> {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width.max(1),
+            Height: height.max(1),
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+            ..Default::default()
+        };
+        unsafe {
+            let mut tex = None;
+            self.device.CreateTexture2D(&desc, None, Some(&mut tex))?;
+            let tex = tex.ok_or("no texture")?;
+            let mut rtv = None;
+            self.device
+                .CreateRenderTargetView(&tex, None, Some(&mut rtv))?;
+            let mut srv = None;
+            self.device
+                .CreateShaderResourceView(&tex, None, Some(&mut srv))?;
+            Ok(Target {
+                width: width.max(1),
+                height: height.max(1),
+                rtv: rtv.ok_or("no rtv")?,
+                srv: srv.ok_or("no srv")?,
+            })
+        }
+    }
+
+    pub fn backdrop(&self, width: u32, height: u32, rgba: bool) -> Result<Backdrop> {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width.max(1),
+            Height: height.max(1),
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: if rgba {
+                DXGI_FORMAT_R8G8B8A8_UNORM
+            } else {
+                DXGI_FORMAT_B8G8R8A8_UNORM
+            },
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            ..Default::default()
+        };
+        let (sharp, sharp_srv) = unsafe {
+            let mut tex = None;
+            self.device.CreateTexture2D(&desc, None, Some(&mut tex))?;
+            let tex: ID3D11Texture2D = tex.ok_or("no texture")?;
+            let mut srv = None;
+            self.device
+                .CreateShaderResourceView(&tex, None, Some(&mut srv))?;
+            (tex, srv.ok_or("no srv")?)
+        };
+
+        let mut chain = Vec::new();
+        let sizes = [2u32, 4, 8, 4, 2];
+        for div in sizes {
+            chain.push(self.target(width.div_ceil(div), height.div_ceil(div))?);
+        }
+        Ok(Backdrop {
+            width,
+            height,
+            rgba,
+            sharp,
+            sharp_srv,
+            chain,
+        })
+    }
+
+    pub fn presenter(&self, hwnd: HWND, width: u32, height: u32) -> Result<Presenter> {
+        let desc = DXGI_SWAP_CHAIN_DESC1 {
+            Width: width.max(1),
+            Height: height.max(1),
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            BufferCount: 2,
+            Scaling: DXGI_SCALING_STRETCH,
+            SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+            AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+            ..Default::default()
+        };
+        unsafe {
+            let swap = self
+                .factory
+                .CreateSwapChainForComposition(&self.device, &desc, None)?;
+            let target = self.dcomp.CreateTargetForHwnd(hwnd, true)?;
+            let visual = self.dcomp.CreateVisual()?;
+            visual.SetContent(&swap)?;
+            target.SetRoot(&visual)?;
+            self.dcomp.Commit()?;
+            let mut presenter = Presenter {
+                width: width.max(1),
+                height: height.max(1),
+                swap,
+                rtv: None,
+                _target: target,
+                _visual: visual,
+            };
+            self.bind_back_buffer(&mut presenter)?;
+            Ok(presenter)
+        }
+    }
+
+    fn bind_back_buffer(&self, presenter: &mut Presenter) -> Result<()> {
+        unsafe {
+            let buffer: ID3D11Texture2D = presenter.swap.GetBuffer(0)?;
+            let mut rtv = None;
+            self.device
+                .CreateRenderTargetView(&buffer, None, Some(&mut rtv))?;
+            presenter.rtv = rtv;
+        }
+        Ok(())
+    }
+
+    pub fn resize(&self, presenter: &mut Presenter, width: u32, height: u32) -> Result<()> {
+        let (width, height) = (width.max(1), height.max(1));
+        if presenter.width == width && presenter.height == height {
+            return Ok(());
+        }
+        presenter.rtv = None;
+        unsafe {
+            self.ctx.OMSetRenderTargets(None, None);
+            self.ctx.Flush();
+            presenter.swap.ResizeBuffers(
+                0,
+                width,
+                height,
+                DXGI_FORMAT_UNKNOWN,
+                DXGI_SWAP_CHAIN_FLAG(0),
+            )?;
+        }
+        presenter.width = width;
+        presenter.height = height;
+        self.bind_back_buffer(presenter)
+    }
+
+    /// Uploads freshly captured pixels and rebuilds the frost chain.
+    pub fn upload(&self, backdrop: &Backdrop, pixels: &[u8]) -> Result<()> {
+        if pixels.len() < (backdrop.width * backdrop.height * 4) as usize {
+            return Err("backdrop pixels are smaller than the texture".into());
+        }
+        unsafe {
+            self.ctx.UpdateSubresource(
+                &backdrop.sharp,
+                0,
+                None,
+                pixels.as_ptr() as _,
+                backdrop.width * 4,
+                0,
+            );
+
+            self.ctx
+                .IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            self.ctx.VSSetShader(&self.vs, None);
+            self.ctx
+                .PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
+            self.ctx
+                .PSSetConstantBuffers(1, Some(&[Some(self.cb_blur.clone())]));
+
+            let mut source_srv = backdrop.sharp_srv.clone();
+            let mut source_size = (backdrop.width, backdrop.height);
+            for (index, target) in backdrop.chain.iter().enumerate() {
+                let going_down = index < 3;
+                self.write_buffer(
+                    &self.cb_blur,
+                    &BlurConstants {
+                        texel: [1.0 / source_size.0 as f32, 1.0 / source_size.1 as f32],
+                        pad: [0.0; 2],
+                    },
+                )?;
+                self.ctx.PSSetShaderResources(0, Some(&[None]));
+                self.ctx
+                    .OMSetRenderTargets(Some(&[Some(target.rtv.clone())]), None);
+                self.ctx.RSSetViewports(Some(&[D3D11_VIEWPORT {
+                    Width: target.width as f32,
+                    Height: target.height as f32,
+                    MaxDepth: 1.0,
+                    ..Default::default()
+                }]));
+                self.ctx.PSSetShader(
+                    if going_down {
+                        &self.ps_down
+                    } else {
+                        &self.ps_up
+                    },
+                    None,
+                );
+                self.ctx
+                    .PSSetShaderResources(0, Some(&[Some(source_srv.clone())]));
+                self.ctx.Draw(3, 0);
+                source_srv = target.srv.clone();
+                source_size = (target.width, target.height);
+            }
+            self.ctx.PSSetShaderResources(0, Some(&[None]));
+            self.ctx.OMSetRenderTargets(None, None);
+        }
+        Ok(())
+    }
+
+    /// Draws the glass shapes onto the plate and presents it.
+    pub fn draw(
+        &self,
+        presenter: &Presenter,
+        backdrop: &Backdrop,
+        frame: &FrameConstants,
+    ) -> Result<()> {
+        let Some(rtv) = &presenter.rtv else {
+            return Ok(());
+        };
+        unsafe {
+            self.write_buffer(&self.cb_frame, frame)?;
+            self.ctx.ClearRenderTargetView(rtv, &[0.0, 0.0, 0.0, 0.0]);
+            self.ctx
+                .OMSetRenderTargets(Some(&[Some(rtv.clone())]), None);
+            self.ctx.RSSetViewports(Some(&[D3D11_VIEWPORT {
+                Width: presenter.width as f32,
+                Height: presenter.height as f32,
+                MaxDepth: 1.0,
+                ..Default::default()
+            }]));
+            self.ctx
+                .IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            self.ctx.VSSetShader(&self.vs, None);
+            self.ctx.PSSetShader(&self.ps_glass, None);
+            self.ctx
+                .PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
+            self.ctx
+                .PSSetConstantBuffers(0, Some(&[Some(self.cb_frame.clone())]));
+            let frost = backdrop
+                .chain
+                .last()
+                .map(|t| t.srv.clone())
+                .unwrap_or_else(|| backdrop.sharp_srv.clone());
+            self.ctx
+                .PSSetShaderResources(0, Some(&[Some(backdrop.sharp_srv.clone()), Some(frost)]));
+            self.ctx.Draw(3, 0);
+            self.ctx.PSSetShaderResources(0, Some(&[None, None]));
+            self.ctx.OMSetRenderTargets(None, None);
+            presenter.swap.Present(1, DXGI_PRESENT(0)).ok()?;
+        }
+        Ok(())
+    }
+}
+
+impl Backdrop {
+    pub fn matches(&self, width: u32, height: u32, rgba: bool) -> bool {
+        self.width == width && self.height == height && self.rgba == rgba
+    }
+}

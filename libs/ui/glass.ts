@@ -1,0 +1,155 @@
+import { invoke, SeelenCommand } from "@seelen-ui/lib";
+import type { GlassLayer, GlassShape } from "@seelen-ui/lib/types";
+
+/**
+ * Liquid glass reporter.
+ *
+ * Elements matched by `selector` become native liquid glass when the theme
+ * opts them in with `--liquid-glass: on`. The look is driven by theme
+ * variables on the same element:
+ *
+ *   --liquid-glass-refraction  0..1     how strongly the rim bends the backdrop
+ *   --liquid-glass-bevel       px       width of the curved rim
+ *   --liquid-glass-dispersion  0..1     colour split at the rim
+ *   --liquid-glass-frost       0..1     how much blurred backdrop is mixed in
+ *   --liquid-glass-tint        <color>  wash over the backdrop (alpha = amount)
+ *   --liquid-glass-light       0..1     specular rim light
+ *   --liquid-glass-light-angle deg      0 = light from the top
+ *
+ * Only measures when something can have changed: a resize, a class/style
+ * change, or while a CSS transition/animation runs (then once per frame).
+ * Sends to the backend only when the measured shapes differ.
+ */
+export function startLiquidGlass(selector: string): void {
+  // lets themes style the CSS fallback only when the native glass is present
+  document.documentElement.setAttribute("data-liquid-glass", "");
+  let lastSent = "";
+  let animating = 0;
+  let frameRequested = false;
+  let settleTimer: ReturnType<typeof setTimeout> | undefined;
+  const parser = document.createElement("span");
+  parser.style.display = "none";
+  document.documentElement.appendChild(parser);
+
+  const num = (style: CSSStyleDeclaration, name: string, fallback: number): number => {
+    const raw = style.getPropertyValue(name).trim();
+    if (!raw) return fallback;
+    const value = parseFloat(raw);
+    return Number.isFinite(value) ? value : fallback;
+  };
+
+  const color = (style: CSSStyleDeclaration, name: string): [number, number, number, number] => {
+    const raw = style.getPropertyValue(name).trim();
+    if (!raw) return [1, 1, 1, 0];
+    parser.style.color = raw;
+    const parsed = getComputedStyle(parser).color.match(/[\d.]+/g)?.map(Number) ?? [];
+    const [r = 255, g = 255, b = 255, a = 1] = parsed;
+    return [r / 255, g / 255, b / 255, a];
+  };
+
+  const effectiveOpacity = (el: Element): number => {
+    let opacity = 1;
+    let node: Element | null = el;
+    while (node && opacity > 0) {
+      const style = getComputedStyle(node);
+      if (style.visibility === "hidden" || style.display === "none") return 0;
+      opacity *= parseFloat(style.opacity) || 0;
+      node = node.parentElement;
+    }
+    return opacity;
+  };
+
+  const measure = (): GlassShape[] => {
+    const shapes: GlassShape[] = [];
+    for (const el of Array.from(document.querySelectorAll(selector))) {
+      const style = getComputedStyle(el);
+      if (style.getPropertyValue("--liquid-glass").trim() !== "on") continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 1 || rect.height < 1) continue;
+      const opacity = effectiveOpacity(el);
+      if (opacity <= 0.01) continue;
+      const round = (v: number) => Math.round(v * 100) / 100;
+      shapes.push({
+        x: round(rect.x),
+        y: round(rect.y),
+        width: round(rect.width),
+        height: round(rect.height),
+        radius: parseFloat(style.borderTopLeftRadius) || 0,
+        opacity: round(opacity),
+        refraction: num(style, "--liquid-glass-refraction", 0.55),
+        bevel: num(style, "--liquid-glass-bevel", Math.min(16, rect.height / 2)),
+        dispersion: num(style, "--liquid-glass-dispersion", 0.2),
+        frost: num(style, "--liquid-glass-frost", 0.12),
+        tint: color(style, "--liquid-glass-tint"),
+        light: num(style, "--liquid-glass-light", 0.7),
+        lightAngle: num(style, "--liquid-glass-light-angle", -35),
+      });
+    }
+    return shapes;
+  };
+
+  const flush = () => {
+    frameRequested = false;
+    const layer: GlassLayer = { dpr: globalThis.devicePixelRatio || 1, shapes: measure() };
+    const serialized = JSON.stringify(layer);
+    if (serialized !== lastSent) {
+      lastSent = serialized;
+      invoke(SeelenCommand.SetSelfGlass, { layer }).catch(() => {});
+    }
+    if (animating > 0) schedule();
+  };
+
+  const schedule = () => {
+    if (frameRequested) return;
+    frameRequested = true;
+    requestAnimationFrame(flush);
+  };
+
+  // While anything animates, follow it frame by frame; stop shortly after the
+  // last transition/animation ends (end events can go missing on interrupts).
+  const startMotion = () => {
+    animating++;
+    clearTimeout(settleTimer);
+    schedule();
+  };
+  const endMotion = () => {
+    animating = Math.max(0, animating - 1);
+    clearTimeout(settleTimer);
+    settleTimer = setTimeout(() => {
+      animating = 0;
+      schedule();
+    }, 120);
+    schedule();
+  };
+  document.addEventListener("transitionrun", startMotion, true);
+  document.addEventListener("animationstart", startMotion, true);
+  document.addEventListener("transitionend", endMotion, true);
+  document.addEventListener("transitioncancel", endMotion, true);
+  document.addEventListener("animationend", endMotion, true);
+  document.addEventListener("animationcancel", endMotion, true);
+
+  const resizeObserver = new ResizeObserver(schedule);
+  const observed = new WeakSet<Element>();
+  const observeTargets = () => {
+    for (const el of Array.from(document.querySelectorAll(selector))) {
+      if (!observed.has(el)) {
+        observed.add(el);
+        resizeObserver.observe(el);
+      }
+    }
+  };
+
+  new MutationObserver(() => {
+    observeTargets();
+    schedule();
+  }).observe(document.documentElement, {
+    subtree: true,
+    childList: true,
+    attributes: true,
+    attributeFilter: ["class", "style", "data-hidden", "data-widget-hidden", "hidden"],
+  });
+
+  globalThis.addEventListener("resize", schedule);
+  observeTargets();
+  schedule();
+}

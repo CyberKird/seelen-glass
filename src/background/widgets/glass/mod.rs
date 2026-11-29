@@ -1,0 +1,657 @@
+//! Native liquid glass for widget windows (dock, toolbar, ...).
+//!
+//! A widget reports the rounded rectangles it wants drawn as glass (see
+//! `GlassLayer`). For each such widget window the engine keeps a click-through
+//! "plate" window glued right below it in the z-order and draws the glass there
+//! on the GPU, from a capture of what is behind that leaves every Seelen window
+//! out. The webview stays on top with its icons and text.
+//!
+//! Cost model: everything runs on one thread that sleeps in the message wait.
+//! Nothing visible means no timer at all. While a glass is on screen, the
+//! backdrop is sampled at 30 Hz for a second after anything changed and at a
+//! few hertz otherwise; a frame is only drawn when the backdrop or the shapes
+//! actually changed, and only the strip under the shapes is ever read.
+
+mod capture;
+mod gpu;
+
+use std::{
+    collections::HashMap,
+    sync::{OnceLock, mpsc},
+    time::{Duration, Instant},
+};
+
+use seelen_core::state::{GlassLayer, GlassShape};
+use windows::{
+    Win32::{
+        Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM},
+        Graphics::Gdi::{
+            GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+        },
+        System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentProcessId},
+        UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows,
+            GW_HWNDNEXT, GWL_EXSTYLE, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
+            GetWindowRect, GetWindowThreadProcessId, HWND_NOTOPMOST, IsIconic, IsWindow,
+            IsWindowVisible, LWA_ALPHA, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx,
+            PM_REMOVE, PeekMessageW, PostThreadMessageW, QS_ALLINPUT, RegisterClassExW, SW_HIDE,
+            SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+            SetLayeredWindowAttributes, SetWindowPos, ShowWindow, TranslateMessage, WM_APP,
+            WM_QUIT, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+            WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+        },
+    },
+    core::{BOOL, w},
+};
+
+use crate::error::Result;
+
+use capture::{Frame, Magnifier};
+use gpu::{Backdrop, FrameConstants, Gpu, MAX_SHAPES, Presenter};
+
+const FAST_INTERVAL: Duration = Duration::from_millis(33);
+const SLOW_INTERVAL: Duration = Duration::from_millis(200);
+const FAST_WINDOW: Duration = Duration::from_secs(1);
+const EXCLUSION_REFRESH: Duration = Duration::from_secs(2);
+const WM_GLASS_WAKE: u32 = WM_APP + 0x47;
+
+enum Command {
+    SetLayer { webview: isize, layer: GlassLayer },
+}
+
+struct Channel {
+    sender: mpsc::Sender<Command>,
+    thread_id: u32,
+}
+
+static CHANNEL: OnceLock<Option<Channel>> = OnceLock::new();
+
+/// Reports the glass shapes of a widget window. Cheap: it only queues the
+/// update and wakes the engine thread.
+pub fn set_layer(webview_hwnd: isize, layer: GlassLayer) {
+    let channel = CHANNEL.get_or_init(spawn_engine);
+    if let Some(channel) = channel {
+        if channel
+            .sender
+            .send(Command::SetLayer {
+                webview: webview_hwnd,
+                layer,
+            })
+            .is_ok()
+        {
+            unsafe {
+                let _ = PostThreadMessageW(channel.thread_id, WM_GLASS_WAKE, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+}
+
+fn spawn_engine() -> Option<Channel> {
+    let (sender, receiver) = mpsc::channel();
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("liquid-glass".into())
+        .spawn(move || {
+            let thread_id = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
+            match Engine::new() {
+                Ok(mut engine) => {
+                    let _ = ready_tx.send(Some(thread_id));
+                    engine.run(receiver);
+                }
+                Err(err) => {
+                    log::error!("liquid glass engine could not start: {err}");
+                    let _ = ready_tx.send(None);
+                }
+            }
+        });
+    if spawned.is_err() {
+        return None;
+    }
+    let thread_id = ready_rx.recv().ok().flatten()?;
+    Some(Channel { sender, thread_id })
+}
+
+unsafe extern "system" fn plate_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+}
+
+struct Surface {
+    webview: HWND,
+    layer: GlassLayer,
+    plate: HWND,
+    presenter: Option<Presenter>,
+    backdrop: Option<Backdrop>,
+    window_rect: RECT,
+    region: RECT,
+    checksum: u64,
+    last_change: Instant,
+    next_capture: Instant,
+    dirty: bool,
+    shown: bool,
+}
+
+struct Engine {
+    gpu: Gpu,
+    magnifier: Magnifier,
+    surfaces: HashMap<isize, Surface>,
+    excluded_at: Option<Instant>,
+    started: Instant,
+    shader_stamp: Option<std::time::SystemTime>,
+}
+
+fn rect_eq(a: &RECT, b: &RECT) -> bool {
+    a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom
+}
+
+/// Sparse checksum: one pixel in 61, enough to notice any visible change in a
+/// strip without hashing megabytes every tick.
+fn checksum(pixels: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    let mut i = 0;
+    while i + 4 <= pixels.len() {
+        let px = u32::from_ne_bytes([pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]);
+        hash ^= px as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+        i += 61 * 4;
+    }
+    hash ^ pixels.len() as u64
+}
+
+fn is_fullscreen_foreground(own_pid: u32, near: HWND) -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() {
+            return false;
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(fg, Some(&mut pid));
+        if pid == own_pid {
+            return false;
+        }
+        let monitor = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+        if monitor != MonitorFromWindow(near, MONITOR_DEFAULTTONEAREST) {
+            return false;
+        }
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return false;
+        }
+        let mut rect = RECT::default();
+        if GetWindowRect(fg, &mut rect).is_err() {
+            return false;
+        }
+        let m = info.rcMonitor;
+        rect.left <= m.left && rect.top <= m.top && rect.right >= m.right && rect.bottom >= m.bottom
+    }
+}
+
+impl Engine {
+    fn new() -> Result<Self> {
+        let gpu = Gpu::new()?;
+        let magnifier = Magnifier::new()?;
+        unsafe {
+            let instance = GetModuleHandleW(None)?;
+            let class = WNDCLASSEXW {
+                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                lpfnWndProc: Some(plate_proc),
+                hInstance: instance.into(),
+                lpszClassName: w!("SeelenGlassPlate"),
+                ..Default::default()
+            };
+            RegisterClassExW(&class);
+        }
+        Ok(Self {
+            gpu,
+            magnifier,
+            surfaces: HashMap::new(),
+            excluded_at: None,
+            started: Instant::now(),
+            shader_stamp: shader_stamp(),
+        })
+    }
+
+    fn run(&mut self, receiver: mpsc::Receiver<Command>) {
+        loop {
+            unsafe {
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    if msg.message == WM_QUIT {
+                        return;
+                    }
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+
+            while let Ok(command) = receiver.try_recv() {
+                match command {
+                    Command::SetLayer { webview, layer } => self.set_layer(webview, layer),
+                }
+            }
+
+            let next = self.tick();
+            let timeout = match next {
+                Some(at) => at.saturating_duration_since(Instant::now()).as_millis() as u32,
+                None => u32::MAX, // INFINITE: nothing on screen, nothing to do
+            };
+            unsafe {
+                MsgWaitForMultipleObjectsEx(None, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            }
+        }
+    }
+
+    fn set_layer(&mut self, webview: isize, layer: GlassLayer) {
+        if let Some(surface) = self.surfaces.get_mut(&webview) {
+            if surface.layer != layer {
+                surface.layer = layer;
+                surface.dirty = true;
+                surface.last_change = Instant::now();
+                surface.next_capture = Instant::now();
+            }
+            return;
+        }
+        if layer.shapes.is_empty() {
+            return;
+        }
+        match self.create_plate() {
+            Ok(plate) => {
+                let now = Instant::now();
+                self.surfaces.insert(
+                    webview,
+                    Surface {
+                        webview: HWND(webview as _),
+                        layer,
+                        plate,
+                        presenter: None,
+                        backdrop: None,
+                        window_rect: RECT::default(),
+                        region: RECT::default(),
+                        checksum: 0,
+                        last_change: now,
+                        next_capture: now,
+                        dirty: true,
+                        shown: false,
+                    },
+                );
+                self.excluded_at = None;
+            }
+            Err(err) => log::error!("liquid glass plate could not be created: {err}"),
+        }
+    }
+
+    fn create_plate(&self) -> Result<HWND> {
+        unsafe {
+            let instance = GetModuleHandleW(None)?;
+            let plate = CreateWindowExW(
+                WS_EX_NOREDIRECTIONBITMAP
+                    | WS_EX_LAYERED
+                    | WS_EX_TRANSPARENT
+                    | WS_EX_TOOLWINDOW
+                    | WS_EX_NOACTIVATE,
+                w!("SeelenGlassPlate"),
+                w!("Seelen Glass"),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                None,
+                None,
+                Some(instance.into()),
+                None,
+            )?;
+            SetLayeredWindowAttributes(plate, COLORREF(0), 255, LWA_ALPHA)?;
+            Ok(plate)
+        }
+    }
+
+    /// Every top-level window of this process: the widgets, their plates and the
+    /// magnifier host. None of them may end up in the backdrop.
+    fn refresh_exclusions(&mut self) {
+        let now = Instant::now();
+        if self
+            .excluded_at
+            .is_some_and(|at| now.duration_since(at) < EXCLUSION_REFRESH)
+        {
+            return;
+        }
+        self.excluded_at = Some(now);
+
+        // the shader override is checked on the same slow cadence
+        let stamp = shader_stamp();
+        if stamp != self.shader_stamp {
+            self.shader_stamp = stamp;
+            match self.gpu.reload_shaders() {
+                Ok(()) => {
+                    for surface in self.surfaces.values_mut() {
+                        surface.dirty = true;
+                    }
+                }
+                Err(err) => log::warn!("liquid glass shader override rejected: {err}"),
+            }
+        }
+
+        struct Collect {
+            pid: u32,
+            list: Vec<HWND>,
+        }
+        unsafe extern "system" fn collect(hwnd: HWND, lp: LPARAM) -> BOOL {
+            let state = unsafe { &mut *(lp.0 as *mut Collect) };
+            let mut pid = 0;
+            unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+            if pid == state.pid && unsafe { IsWindowVisible(hwnd).as_bool() } {
+                state.list.push(hwnd);
+            }
+            true.into()
+        }
+        let mut state = Collect {
+            pid: unsafe { GetCurrentProcessId() },
+            list: Vec::new(),
+        };
+        unsafe {
+            let _ = EnumWindows(Some(collect), LPARAM(&mut state as *mut Collect as isize));
+        }
+        state.list.retain(|h| *h != self.magnifier.host());
+        self.magnifier.set_excluded(state.list);
+    }
+
+    /// Runs every surface that is due and returns when the next one is due.
+    fn tick(&mut self) -> Option<Instant> {
+        let own_pid = unsafe { GetCurrentProcessId() };
+        let mut next: Option<Instant> = None;
+        let keys: Vec<isize> = self.surfaces.keys().copied().collect();
+        let mut needs_exclusions = false;
+
+        for key in keys {
+            let alive = unsafe { IsWindow(Some(HWND(key as _))).as_bool() };
+            if !alive {
+                if let Some(surface) = self.surfaces.remove(&key) {
+                    unsafe {
+                        let _ = DestroyWindow(surface.plate);
+                    }
+                }
+                self.excluded_at = None;
+                continue;
+            }
+            needs_exclusions = true;
+        }
+        if needs_exclusions {
+            self.refresh_exclusions();
+        }
+
+        let keys: Vec<isize> = self.surfaces.keys().copied().collect();
+        for key in keys {
+            match self.tick_surface(key, own_pid) {
+                Ok(Some(at)) => next = Some(next.map_or(at, |n| n.min(at))),
+                Ok(None) => {}
+                Err(err) => {
+                    log::warn!("liquid glass frame failed: {err}");
+                    // a lost device or a transient failure: try again shortly
+                    let at = Instant::now() + Duration::from_millis(500);
+                    next = Some(next.map_or(at, |n| n.min(at)));
+                }
+            }
+        }
+        next
+    }
+
+    fn hide(surface: &mut Surface) {
+        if surface.shown {
+            unsafe {
+                let _ = ShowWindow(surface.plate, SW_HIDE);
+            }
+            surface.shown = false;
+        }
+    }
+
+    fn tick_surface(&mut self, key: isize, own_pid: u32) -> Result<Option<Instant>> {
+        let now = Instant::now();
+        let surface = self.surfaces.get_mut(&key).ok_or("surface vanished")?;
+        let webview = surface.webview;
+
+        let visible = unsafe {
+            IsWindowVisible(webview).as_bool()
+                && !IsIconic(webview).as_bool()
+                && !is_fullscreen_foreground(own_pid, webview)
+        };
+        if !visible {
+            Self::hide(surface);
+            return Ok(None);
+        }
+
+        let mut rect = RECT::default();
+        unsafe { GetWindowRect(webview, &mut rect)? };
+        let width = (rect.right - rect.left).max(1) as u32;
+        let height = (rect.bottom - rect.top).max(1) as u32;
+
+        // shapes in plate pixels, clipped to the window
+        let dpr = if surface.layer.dpr > 0.0 {
+            surface.layer.dpr
+        } else {
+            1.0
+        };
+        let shapes: Vec<(GlassShape, [f32; 4])> = surface
+            .layer
+            .shapes
+            .iter()
+            .filter(|s| s.opacity > 0.01 && s.width > 0.5 && s.height > 0.5)
+            .map(|s| {
+                (
+                    s.clone(),
+                    [s.x * dpr, s.y * dpr, s.width * dpr, s.height * dpr],
+                )
+            })
+            .filter(|(_, r)| {
+                r[0] < width as f32
+                    && r[1] < height as f32
+                    && r[0] + r[2] > 0.0
+                    && r[1] + r[3] > 0.0
+            })
+            .take(MAX_SHAPES)
+            .collect();
+        if shapes.is_empty() {
+            Self::hide(surface);
+            return Ok(None);
+        }
+
+        // place the plate exactly under the widget window
+        let moved = !rect_eq(&rect, &surface.window_rect);
+        unsafe {
+            let topmost = GetWindowLongPtrW(webview, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+            let below = GetWindow(webview, GW_HWNDNEXT).ok();
+            if moved || below != Some(surface.plate) || !surface.shown {
+                SetWindowPos(
+                    surface.plate,
+                    Some(webview),
+                    rect.left,
+                    rect.top,
+                    width as i32,
+                    height as i32,
+                    SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                )?;
+                if !topmost {
+                    // inserting after a topmost window made it topmost; undo when the widget is not
+                    let plate_topmost =
+                        GetWindowLongPtrW(surface.plate, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+                    if plate_topmost {
+                        let _ = SetWindowPos(
+                            surface.plate,
+                            Some(HWND_NOTOPMOST),
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        );
+                        let _ = SetWindowPos(
+                            surface.plate,
+                            Some(webview),
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                        );
+                    }
+                }
+            }
+        }
+        if moved {
+            surface.window_rect = rect;
+            surface.dirty = true;
+        }
+
+        // the strip that has to be read: the shapes plus room for the bent rim
+        let mut region = RECT {
+            left: i32::MAX,
+            top: i32::MAX,
+            right: i32::MIN,
+            bottom: i32::MIN,
+        };
+        for (shape, r) in &shapes {
+            let pad = (shape.bevel * dpr * shape.refraction.abs() * 1.6 + 4.0).ceil() as i32;
+            region.left = region.left.min(rect.left + r[0] as i32 - pad);
+            region.top = region.top.min(rect.top + r[1] as i32 - pad);
+            region.right = region
+                .right
+                .max(rect.left + (r[0] + r[2]).ceil() as i32 + pad);
+            region.bottom = region
+                .bottom
+                .max(rect.top + (r[1] + r[3]).ceil() as i32 + pad);
+        }
+        if let Some(monitor) = monitor_rect(webview) {
+            region.left = region.left.max(monitor.left);
+            region.top = region.top.max(monitor.top);
+            region.right = region.right.min(monitor.right);
+            region.bottom = region.bottom.min(monitor.bottom);
+        }
+        if region.right <= region.left || region.bottom <= region.top {
+            Self::hide(surface);
+            return Ok(None);
+        }
+
+        let region_changed = !rect_eq(&region, &surface.region);
+        let capture_due = now >= surface.next_capture || region_changed || surface.dirty;
+        let mut fresh: Option<Frame> = None;
+        if capture_due {
+            if let Some(frame) = self.magnifier.capture(region) {
+                let sum = checksum(&frame.pixels);
+                let surface = self.surfaces.get_mut(&key).ok_or("surface vanished")?;
+                if sum != surface.checksum || region_changed || surface.backdrop.is_none() {
+                    surface.checksum = sum;
+                    surface.last_change = now;
+                    fresh = Some(frame);
+                } else {
+                    self.magnifier.recycle(frame);
+                }
+            }
+        }
+
+        let surface = self.surfaces.get_mut(&key).ok_or("surface vanished")?;
+        let interval = if now.duration_since(surface.last_change) < FAST_WINDOW {
+            FAST_INTERVAL
+        } else {
+            SLOW_INTERVAL
+        };
+        if capture_due {
+            surface.next_capture = now + interval;
+        }
+
+        if let Some(frame) = &fresh {
+            let reuse = surface
+                .backdrop
+                .as_ref()
+                .is_some_and(|b| b.matches(frame.width, frame.height, frame.rgba));
+            if !reuse {
+                surface.backdrop =
+                    Some(self.gpu.backdrop(frame.width, frame.height, frame.rgba)?);
+            }
+            if let Some(backdrop) = &surface.backdrop {
+                self.gpu.upload(backdrop, &frame.pixels)?;
+            }
+            surface.region = region;
+        }
+
+        let must_draw = fresh.is_some() || surface.dirty || !surface.shown;
+        if must_draw && surface.backdrop.is_some() {
+            match &mut surface.presenter {
+                Some(presenter) => self.gpu.resize(presenter, width, height)?,
+                None => {
+                    surface.presenter = Some(self.gpu.presenter(surface.plate, width, height)?);
+                }
+            }
+
+            let mut frame = FrameConstants {
+                window_origin: [rect.left as f32, rect.top as f32],
+                region_origin: [surface.region.left as f32, surface.region.top as f32],
+                region_size: [
+                    (surface.region.right - surface.region.left) as f32,
+                    (surface.region.bottom - surface.region.top) as f32,
+                ],
+                shape_count: shapes.len() as f32,
+                time: now.duration_since(self.started).as_secs_f32(),
+                ..Default::default()
+            };
+            for (i, (shape, r)) in shapes.iter().enumerate() {
+                frame.rects[i] = *r;
+                frame.geo[i] = [
+                    shape.radius * dpr,
+                    shape.bevel * dpr,
+                    shape.refraction,
+                    shape.dispersion,
+                ];
+                frame.look[i] = [
+                    shape.frost,
+                    shape.light,
+                    shape.light_angle.to_radians(),
+                    shape.opacity,
+                ];
+                frame.tints[i] = shape.tint;
+            }
+            if let (Some(presenter), Some(backdrop)) = (&surface.presenter, &surface.backdrop) {
+                self.gpu.draw(presenter, backdrop, &frame)?;
+            }
+            surface.dirty = false;
+            if !surface.shown {
+                unsafe {
+                    let _ = ShowWindow(surface.plate, SW_SHOWNA);
+                }
+                surface.shown = true;
+                self.excluded_at = None;
+            }
+        }
+        if let Some(frame) = fresh {
+            self.magnifier.recycle(frame);
+        }
+
+        Ok(Some(surface.next_capture))
+    }
+}
+
+fn shader_stamp() -> Option<std::time::SystemTime> {
+    gpu::override_path()
+        .and_then(|path| std::fs::metadata(path).ok())
+        .and_then(|meta| meta.modified().ok())
+}
+
+fn monitor_rect(hwnd: HWND) -> Option<RECT> {
+    unsafe {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        GetMonitorInfoW(monitor, &mut info)
+            .as_bool()
+            .then_some(info.rcMonitor)
+    }
+}
+
+/// Used by `Handlers::set_self_glass`; logs instead of failing the command.
+pub fn report(webview_hwnd: isize, layer: GlassLayer) -> Result<()> {
+    set_layer(webview_hwnd, layer);
+    Ok(())
+}

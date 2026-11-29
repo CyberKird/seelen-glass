@@ -1,6 +1,7 @@
 import { getRootContainer } from "libs/ui/react/utils/index.ts";
 import { mount } from "svelte";
 import App from "./App.svelte";
+import { startLiquidGlass } from "libs/ui/glass.ts";
 import { SeelenCommand, Widget } from "@seelen-ui/lib";
 import { invoke } from "@tauri-apps/api/core";
 
@@ -13,6 +14,8 @@ await Widget.getCurrent().init();
 mount(App, {
   target: getRootContainer(),
 });
+
+startLiquidGlass(".taskbar");
 
 Widget.self.window.onDragDropEvent(async (e) => {
   if (e.payload.type === "drop") {

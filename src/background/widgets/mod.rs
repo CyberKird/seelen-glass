@@ -1,4 +1,5 @@
 pub mod cli;
+pub mod glass;
 pub mod loader;
 pub mod manager;
 pub mod permissions;
@@ -263,6 +264,13 @@ impl crate::tauri_handlers::Handlers {
 
     pub fn set_self_z_order(webview: tauri::WebviewWindow, z_order: ZOrder) -> Result<()> {
         webview::native_window(&webview)?.set_z_order(z_order)
+    }
+
+    pub fn set_self_glass(
+        webview: tauri::WebviewWindow,
+        layer: seelen_core::state::GlassLayer,
+    ) -> Result<()> {
+        glass::report(webview::native_window(&webview)?.handle(), layer)
     }
 
     pub fn request_focus(webview: tauri::WebviewWindow) -> Result<()> {
