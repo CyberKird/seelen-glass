@@ -46,11 +46,11 @@ use windows::{
 
 use crate::error::Result;
 
-use capture::{Frame, Magnifier};
+use capture::{CaptureRequest, CaptureResult, CaptureWorker};
 use gpu::{Backdrop, FrameConstants, Gpu, MAX_SHAPES, Presenter};
 
-const FAST_INTERVAL: Duration = Duration::from_millis(33);
-const SLOW_INTERVAL: Duration = Duration::from_millis(200);
+const FAST_INTERVAL: Duration = Duration::from_millis(50);
+const SLOW_INTERVAL: Duration = Duration::from_millis(400);
 const FAST_WINDOW: Duration = Duration::from_secs(1);
 const EXCLUSION_REFRESH: Duration = Duration::from_secs(2);
 const WM_GLASS_WAKE: u32 = WM_APP + 0x47;
@@ -130,11 +130,15 @@ struct Surface {
     shown: bool,
     /// when the current layer arrived, the clock of its motion
     layer_at: Instant,
+    /// a capture for this surface is queued on the capture thread
+    capture_pending: bool,
 }
 
 struct Engine {
     gpu: Gpu,
-    magnifier: Magnifier,
+    capture: CaptureWorker,
+    /// every window of this process, left out of the captures
+    excluded: Vec<isize>,
     surfaces: HashMap<isize, Surface>,
     excluded_at: Option<Instant>,
     started: Instant,
@@ -195,7 +199,8 @@ fn is_fullscreen_foreground(own_pid: u32, near: HWND) -> bool {
 impl Engine {
     fn new() -> Result<Self> {
         let gpu = Gpu::new()?;
-        let magnifier = Magnifier::new()?;
+        let render_thread = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
+        let capture = CaptureWorker::spawn(render_thread, WM_GLASS_WAKE)?;
         unsafe {
             let instance = GetModuleHandleW(None)?;
             let class = WNDCLASSEXW {
@@ -209,7 +214,8 @@ impl Engine {
         }
         Ok(Self {
             gpu,
-            magnifier,
+            capture,
+            excluded: Vec::new(),
             surfaces: HashMap::new(),
             excluded_at: None,
             started: Instant::now(),
@@ -234,6 +240,11 @@ impl Engine {
             while let Ok(command) = receiver.try_recv() {
                 match command {
                     Command::SetLayer { webview, layer } => self.set_layer(webview, layer),
+                }
+            }
+            while let Ok(result) = self.capture.results.try_recv() {
+                if let Err(err) = self.on_capture(result) {
+                    log::warn!("liquid glass backdrop upload failed: {err}");
                 }
             }
 
@@ -269,7 +280,6 @@ impl Engine {
                 surface.layer_at = Instant::now();
                 surface.dirty = true;
                 surface.last_change = Instant::now();
-                surface.next_capture = Instant::now();
             }
             return;
         }
@@ -299,6 +309,7 @@ impl Engine {
                         dirty: true,
                         shown: false,
                         layer_at: now,
+                        capture_pending: false,
                     },
                 );
                 self.excluded_at = None;
@@ -379,8 +390,38 @@ impl Engine {
         unsafe {
             let _ = EnumWindows(Some(collect), LPARAM(&mut state as *mut Collect as isize));
         }
-        state.list.retain(|h| *h != self.magnifier.host());
-        self.magnifier.set_excluded(state.list);
+        self.excluded = state.list.into_iter().map(|h| h.0 as isize).collect();
+    }
+
+    /// Takes a finished capture: uploads it only if the backdrop really changed.
+    fn on_capture(&mut self, result: CaptureResult) -> Result<()> {
+        let Some(surface) = self.surfaces.get_mut(&result.key) else {
+            return Ok(());
+        };
+        surface.capture_pending = false;
+        let Some(frame) = result.frame else {
+            return Ok(());
+        };
+        let region_changed = !rect_eq(&result.region, &surface.region);
+        let sum = checksum(&frame.pixels);
+        if sum == surface.checksum && !region_changed && surface.backdrop.is_some() {
+            return Ok(());
+        }
+        surface.checksum = sum;
+        surface.last_change = Instant::now();
+        let reuse = surface
+            .backdrop
+            .as_ref()
+            .is_some_and(|b| b.matches(frame.width, frame.height, frame.rgba));
+        if !reuse {
+            surface.backdrop = Some(self.gpu.backdrop(frame.width, frame.height, frame.rgba)?);
+        }
+        if let Some(backdrop) = &surface.backdrop {
+            self.gpu.upload(backdrop, &frame.pixels)?;
+        }
+        surface.region = result.region;
+        surface.dirty = true;
+        Ok(())
     }
 
     /// Runs every surface that is due and returns when the next one is due.
@@ -488,6 +529,12 @@ impl Engine {
             .collect();
         if shapes.is_empty() {
             Self::hide(surface);
+            if moving {
+                // still off screen at the start of a slide in: keep the clock
+                // running so the glass enters together with the widget
+                self.animating = true;
+                return Ok(Some(now));
+            }
             return Ok(None);
         }
 
@@ -564,53 +611,36 @@ impl Engine {
         }
         if region.right <= region.left || region.bottom <= region.top {
             Self::hide(surface);
+            if moving {
+                self.animating = true;
+                return Ok(Some(now));
+            }
             return Ok(None);
         }
 
+        // Captures run on their own thread (one takes ~30 ms); this one only
+        // queues them. During a slide nothing is queued: the backdrop is read
+        // over the full window height, so it stays valid for the whole slide.
         let region_changed = !rect_eq(&region, &surface.region);
-        let capture_due =
-            now >= surface.next_capture || region_changed || surface.backdrop.is_none();
-        let mut fresh: Option<Frame> = None;
+        let capture_due = !surface.capture_pending
+            && (surface.backdrop.is_none()
+                || (!moving && (now >= surface.next_capture || region_changed)));
         if capture_due {
-            if let Some(frame) = self.magnifier.capture(region) {
-                let sum = checksum(&frame.pixels);
-                let surface = self.surfaces.get_mut(&key).ok_or("surface vanished")?;
-                if sum != surface.checksum || region_changed || surface.backdrop.is_none() {
-                    surface.checksum = sum;
-                    surface.last_change = now;
-                    fresh = Some(frame);
-                } else {
-                    self.magnifier.recycle(frame);
-                }
-            }
-        }
-
-        let surface = self.surfaces.get_mut(&key).ok_or("surface vanished")?;
-        let interval = if now.duration_since(surface.last_change) < FAST_WINDOW {
-            FAST_INTERVAL
-        } else {
-            SLOW_INTERVAL
-        };
-        if capture_due {
+            let queued = self.capture.request(CaptureRequest {
+                key,
+                region,
+                excluded: self.excluded.clone(),
+            });
+            surface.capture_pending = queued;
+            let interval = if now.duration_since(surface.last_change) < FAST_WINDOW {
+                FAST_INTERVAL
+            } else {
+                SLOW_INTERVAL
+            };
             surface.next_capture = now + interval;
         }
 
-        if let Some(frame) = &fresh {
-            let reuse = surface
-                .backdrop
-                .as_ref()
-                .is_some_and(|b| b.matches(frame.width, frame.height, frame.rgba));
-            if !reuse {
-                surface.backdrop =
-                    Some(self.gpu.backdrop(frame.width, frame.height, frame.rgba)?);
-            }
-            if let Some(backdrop) = &surface.backdrop {
-                self.gpu.upload(backdrop, &frame.pixels)?;
-            }
-            surface.region = region;
-        }
-
-        let must_draw = fresh.is_some() || surface.dirty || !surface.shown || moving;
+        let must_draw = surface.dirty || !surface.shown || moving;
         if must_draw && surface.backdrop.is_some() {
             match &mut surface.presenter {
                 Some(presenter) => self.gpu.resize(presenter, width, height)?,
@@ -657,9 +687,6 @@ impl Engine {
                 surface.shown = true;
                 self.excluded_at = None;
             }
-        }
-        if let Some(frame) = fresh {
-            self.magnifier.recycle(frame);
         }
 
         if moving {

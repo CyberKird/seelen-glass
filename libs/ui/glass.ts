@@ -94,25 +94,37 @@ export function startLiquidGlass(selector: string): void {
    * Returned with the translation it has right now, so the shape can be
    * reported without it and the engine can replay the slide on its own clock.
    */
-  const runningSlide = (el: Element): { motion: GlassMotion; current: [number, number] } | null => {
+  type Slide = { motion: GlassMotion; current: [number, number] } | "pending" | null;
+  const runningSlide = (el: Element): Slide => {
     for (let node: Element | null = el; node; node = node.parentElement) {
       for (const animation of node.getAnimations()) {
         if (!(animation instanceof CSSTransition) || animation.transitionProperty !== "transform") {
           continue;
         }
         if (animation.playState !== "running" && !animation.pending) continue;
+        // not started yet: its start time (and so its progress) is unknown until the next frame
+        if (animation.pending || animation.startTime === null) return "pending";
         const effect = animation.effect as KeyframeEffect | null;
         if (!effect) continue;
         const frames = effect.getKeyframes();
         const timing = effect.getComputedTiming();
         const duration = Number(timing.duration) || 0;
         if (frames.length < 2 || duration <= 0) continue;
+        // keyframes of a transition come in device pixels while layout and
+        // computed styles are in CSS pixels: bring them to CSS pixels
+        const scale = 1 / (globalThis.devicePixelRatio || 1);
+        const css = (value: [number, number]): [number, number] => [value[0] * scale, value[1] * scale];
         return {
           motion: {
-            from: translation(frames[0]!.transform as string),
-            to: translation(frames[frames.length - 1]!.transform as string),
+            from: css(translation(frames[0]!.transform as string)),
+            to: css(translation(frames[frames.length - 1]!.transform as string)),
             durationMs: duration,
-            progress: timing.progress ?? 0,
+            // progress at the moment this is sent, not at the start of the frame
+            progress: Math.min(
+              1,
+              (timing.progress ?? 0) +
+                (performance.now() - Number(document.timeline.currentTime ?? performance.now())) / duration,
+            ),
             easing: easing(effect.getTiming().easing ?? "ease"),
           },
           current: translation(getComputedStyle(node).transform),
@@ -122,9 +134,11 @@ export function startLiquidGlass(selector: string): void {
     return null;
   };
 
+  let waiting = false;
   const measure = (): { shapes: GlassShape[]; motion: GlassMotion | null } => {
     const shapes: GlassShape[] = [];
     let motion: GlassMotion | null = null;
+    waiting = false;
     for (const el of Array.from(document.querySelectorAll(selector))) {
       const style = getComputedStyle(el);
       if (style.getPropertyValue("--liquid-glass").trim() !== "on") continue;
@@ -135,7 +149,11 @@ export function startLiquidGlass(selector: string): void {
       const round = (v: number) => Math.round(v * 100) / 100;
       // while sliding, report the shape without the slide and hand the slide over
       let [dx, dy] = [0, 0];
-      const slide: ReturnType<typeof runningSlide> = motion ? null : runningSlide(el);
+      const slide: Slide = motion ? null : runningSlide(el);
+      if (slide === "pending") {
+        waiting = true;
+        continue;
+      }
       if (slide) {
         motion = slide.motion;
         [dx, dy] = slide.current;
@@ -162,6 +180,11 @@ export function startLiquidGlass(selector: string): void {
   const flush = () => {
     frameRequested = false;
     const { shapes, motion } = measure();
+    if (waiting) {
+      // a slide is about to start: send it next frame, with its real progress
+      schedule();
+      return;
+    }
     const layer: GlassLayer = { dpr: globalThis.devicePixelRatio || 1, shapes, motion };
     // a slide in progress is sent once: its progress moves every frame but the
     // engine replays it on its own, so progress is left out of the comparison

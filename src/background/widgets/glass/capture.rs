@@ -241,15 +241,6 @@ impl Magnifier {
         }
         Some(frame)
     }
-
-    /// Gives a frame's buffer back so the next capture reuses its allocation.
-    pub fn recycle(&self, frame: Frame) {
-        LAST_FRAME.with_borrow_mut(|slot| {
-            if slot.is_none() {
-                *slot = Some(frame);
-            }
-        });
-    }
 }
 
 impl Drop for Magnifier {
@@ -258,5 +249,111 @@ impl Drop for Magnifier {
             let _ = DestroyWindow(self.host);
             let _ = MagUninitialize();
         }
+    }
+}
+
+/// A capture asked for by the render thread.
+pub struct CaptureRequest {
+    pub key: isize,
+    pub region: RECT,
+    /// every window of this process (raw handles), left out of the capture
+    pub excluded: Vec<isize>,
+}
+
+/// What came back for a request; `frame` is `None` when the screen could not be read.
+pub struct CaptureResult {
+    pub key: isize,
+    pub region: RECT,
+    pub frame: Option<Frame>,
+}
+
+/// Runs the magnifier on a thread of its own.
+///
+/// A magnifier read waits for the desktop to be composed and takes about 30 ms
+/// whatever the size of the strip. Done on the render thread it stalled every
+/// frame drawn after it; here the render thread only queues a request and picks
+/// the pixels up when they are ready, so drawing (and the slides) never wait.
+pub struct CaptureWorker {
+    requests: std::sync::mpsc::Sender<CaptureRequest>,
+    pub results: std::sync::mpsc::Receiver<CaptureResult>,
+}
+
+impl CaptureWorker {
+    /// `notify` is posted to `render_thread` whenever a result is ready.
+    pub fn spawn(render_thread: u32, notify: u32) -> Result<Self> {
+        use std::sync::mpsc;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, PostThreadMessageW, TranslateMessage,
+        };
+
+        let (request_tx, request_rx) = mpsc::channel::<CaptureRequest>();
+        let (result_tx, result_rx) = mpsc::channel::<CaptureResult>();
+        let (ready_tx, ready_rx) = mpsc::channel::<std::result::Result<(), String>>();
+
+        std::thread::Builder::new()
+            .name("liquid-glass-capture".into())
+            .spawn(move || {
+                let mut magnifier = match Magnifier::new() {
+                    Ok(magnifier) => {
+                        let _ = ready_tx.send(Ok(()));
+                        magnifier
+                    }
+                    Err(err) => {
+                        let _ = ready_tx.send(Err(err.to_string()));
+                        return;
+                    }
+                };
+                loop {
+                    // keep the magnifier's windows serviced between captures
+                    unsafe {
+                        let mut msg = MSG::default();
+                        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                            let _ = TranslateMessage(&msg);
+                            DispatchMessageW(&msg);
+                        }
+                    }
+                    let request =
+                        match request_rx.recv_timeout(std::time::Duration::from_millis(250)) {
+                            Ok(request) => request,
+                            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                        };
+                    let host = magnifier.host().0 as isize;
+                    magnifier.set_excluded(
+                        request
+                            .excluded
+                            .iter()
+                            .copied()
+                            .filter(|h| *h != host)
+                            .map(|h| HWND(h as _))
+                            .collect(),
+                    );
+                    let frame = magnifier.capture(request.region);
+                    let sent = result_tx.send(CaptureResult {
+                        key: request.key,
+                        region: request.region,
+                        frame,
+                    });
+                    if sent.is_err() {
+                        return;
+                    }
+                    unsafe {
+                        let _ = PostThreadMessageW(render_thread, notify, WPARAM(0), LPARAM(0));
+                    }
+                }
+            })?;
+
+        match ready_rx.recv() {
+            Ok(Ok(())) => Ok(Self {
+                requests: request_tx,
+                results: result_rx,
+            }),
+            Ok(Err(err)) => Err(err.into()),
+            Err(_) => Err("capture thread ended before starting".into()),
+        }
+    }
+
+    pub fn request(&self, request: CaptureRequest) -> bool {
+        self.requests.send(request).is_ok()
     }
 }
