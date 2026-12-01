@@ -1,4 +1,5 @@
 import { mount } from "svelte";
+import { startLiquidGlass } from "libs/ui/glass.ts";
 import App from "./app.svelte";
 import { Widget } from "@seelen-ui/lib";
 
@@ -13,3 +14,5 @@ await Widget.self.init({
 mount(App, {
   target: root,
 });
+
+startLiquidGlass(".flyout");

@@ -1,0 +1,450 @@
+// Glass for the surfaces that are not popups of the bar: the window switcher
+// (Alt+Tab), the flyouts (volume, brightness, media, workspace, notification
+// toasts), the workspaces viewer and the system dialogs. Same material and
+// controls as the panels (_panel.scss), same ink hierarchy, same springs.
+
+@import "panel";
+
+// ------------------------------------------------------------------ Alt+Tab
+// One sheet of regular glass holding the windows as quiet cards. The window
+// that Enter would open is the lifted card held by an ink ring (no system
+// accent: the shell is monochrome). The switcher page is not DPI-normalised
+// to CSS px: it scales its monitor box, so sizes here are written for 1x.
+.task-switcher-monitor {
+  padding: 3rem;
+}
+
+.task-switcher {
+  @include panel-surface;
+  @include panel-controls;
+
+  // the base theme draws the focus with an !important outline in the system
+  // accent; an earlier layer wins on !important, so the accent is made clear
+  // here and the ink ring below takes its place
+  --system-accent-color: transparent;
+  --task-pad: 14px;
+  --task-radius: 16px;
+  padding: var(--task-pad);
+  gap: 10px;
+  border-radius: calc(var(--task-radius) + var(--task-pad));
+
+  .task {
+    width: 248px;
+    padding: 6px;
+    border-radius: var(--task-radius);
+    background-color: transparent;
+    box-shadow: none;
+    outline: none !important;
+    scale: 1;
+    transition:
+      background-color 100ms ease,
+      box-shadow 100ms ease,
+      scale var(--glass-spring-bead-ms) var(--glass-spring-bead);
+
+    &:hover {
+      background-color: var(--panel-hover);
+    }
+
+    // the selected window: a lifted card with an ink ring
+    &:focus,
+    &:focus-visible {
+      outline: none !important;
+      background-color: var(--panel-card-hover);
+      box-shadow:
+        0 0 0 2px var(--panel-on),
+        0 6px 18px light-dark(rgb(0 0 0 / 0.14), rgb(0 0 0 / 0.4));
+    }
+
+    &:active {
+      transform: none;
+      scale: 0.96;
+      transition: scale 90ms cubic-bezier(0.3, 0, 0.6, 1);
+    }
+
+    .task-header {
+      grid-template-columns: 22px 1fr min-content;
+      gap: 8px;
+      padding: 2px 2px 8px 4px;
+
+      .task-icon {
+        width: 22px;
+        height: 22px;
+      }
+
+      .task-title {
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--panel-ink);
+      }
+
+      // close: quiet until the card is hovered or selected, red on its own hover
+      button[data-skin="transparent"] {
+        width: 24px;
+        height: 24px;
+        padding: 0;
+        display: grid;
+        place-items: center;
+        border-radius: 8px;
+        color: var(--panel-ink-2);
+        opacity: 0;
+        transition:
+          opacity 100ms ease,
+          background-color 100ms ease,
+          color 100ms ease;
+
+        &:hover:enabled {
+          background-color: var(--panel-danger-soft);
+          color: var(--panel-danger);
+        }
+      }
+    }
+
+    &:hover .task-header button[data-skin="transparent"],
+    &:focus .task-header button[data-skin="transparent"] {
+      opacity: 1;
+    }
+
+    .task-preview-container {
+      height: 146px;
+      border-radius: 10px;
+      background-color: var(--panel-well);
+      box-shadow: inset 0 0 0 0.5px var(--panel-hairline);
+
+      .task-no-preview {
+        width: 34px;
+        opacity: 0.6;
+      }
+    }
+  }
+}
+
+:root[data-liquid-glass] .task-switcher {
+  background-color: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+// ------------------------------------------------------------------ flyouts
+// A small capsule of the same glass. It rises a few pixels on the dock's
+// spring when it appears and sinks back when it goes (the glass engine follows
+// the same spring); opacity follows quickly so it never lingers.
+.flyout {
+  @include panel-surface;
+  @include panel-controls;
+
+  margin: 12px;
+  padding: 8px 12px;
+  border-radius: 16px;
+
+  transform: translateY(0);
+  --liquid-glass-spring: var(--glass-spring-rise-k);
+  transition:
+    transform var(--glass-spring-rise-ms) var(--glass-spring-rise),
+    opacity 140ms ease-out;
+
+  &[data-showing="false"] {
+    transform: translateY(10px);
+    --liquid-glass-spring: var(--glass-spring-sink-k);
+    transition:
+      transform var(--glass-spring-sink-ms) var(--glass-spring-sink),
+      opacity var(--glass-spring-sink-ms) ease-in;
+  }
+
+  &[data-placement^="top"][data-showing="false"] {
+    transform: translateY(-10px);
+  }
+  &[data-placement="left"][data-showing="false"] {
+    transform: translateX(-10px);
+  }
+  &[data-placement="right"][data-showing="false"] {
+    transform: translateX(10px);
+  }
+
+  .workspace,
+  .volume,
+  .brightness,
+  .player,
+  .shortcuts-state {
+    height: 1.75rem;
+    gap: 10px;
+    font-size: 13px;
+  }
+
+  .volume,
+  .brightness {
+    > .slu-icon {
+      flex-shrink: 0;
+      font-size: 16px;
+      color: var(--panel-ink);
+      cursor: pointer;
+    }
+
+    // the panel slider, at flyout size
+    input[type="range"][data-skin="flat"] {
+      flex: 1;
+      height: 18px;
+      border-radius: 9px;
+
+      &::-webkit-slider-thumb {
+        width: 18px;
+        height: 18px;
+        border-width: 2px;
+        box-shadow:
+          -100vw 0 0 calc(100vw - 9px) var(--panel-on),
+          0 1px 3px rgb(0 0 0 / 0.3);
+      }
+    }
+  }
+
+  .flyout-value-label {
+    font-size: 12px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--panel-ink-2);
+  }
+
+  .workspace-name,
+  .shortcuts-state-label {
+    font-weight: 600;
+    color: var(--panel-ink);
+  }
+
+  .player {
+    .player-thumbnail-container {
+      border-radius: 8px;
+      width: 1.75rem;
+      height: 1.75rem;
+      box-shadow: inset 0 0 0 0.5px var(--panel-hairline);
+    }
+
+    .player-info .player-author {
+      color: var(--panel-ink-2);
+    }
+
+    .player-controls button[data-skin="transparent"] {
+      width: 28px;
+      height: 28px;
+      padding: 0;
+      display: grid;
+      place-items: center;
+      border-radius: 50%;
+    }
+  }
+
+  // notification toast: the same card as in the notification centre
+  .notification {
+    width: 320px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    background-color: transparent;
+    box-shadow: none;
+    font-size: 12px;
+
+    .notification-header {
+      border-bottom: none;
+      padding-bottom: 0;
+      margin-bottom: 6px;
+
+      .notification-header-info {
+        font-size: 11px;
+        font-weight: 500;
+        color: var(--panel-ink-2);
+      }
+    }
+
+    .notification-body .notification-body-content {
+      > p:first-of-type {
+        font-weight: 650;
+        color: var(--panel-ink);
+      }
+      > p:not(:first-of-type) {
+        color: var(--panel-ink-2);
+      }
+    }
+
+    .notification-body-logo-image,
+    .notification-body-hero-image {
+      border-radius: 9px;
+    }
+  }
+
+  &:has(.notification) {
+    padding: 2px;
+    border-radius: 16px;
+  }
+}
+
+:root[data-liquid-glass] .flyout {
+  background-color: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flyout,
+  .flyout[data-showing="false"] {
+    transform: none !important;
+  }
+}
+
+// ------------------------------------------------------------------ workspaces viewer
+// A fullscreen page over the blurred wallpaper it paints itself (no native
+// glass: there is nothing behind it to refract). The strip is a frosted sheet
+// of the panel family, workspaces are cards, the active one carries the ink
+// pill, the one under the pointer is lifted with a ring.
+.workspaces-viewer {
+  background-color: light-dark(#e9e9ec, #141416);
+
+  .monitor .active-wallpaper {
+    &::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background-color: light-dark(rgb(255 255 255 / 0.18), rgb(0 0 0 / 0.32));
+    }
+  }
+
+  .monitor .workspaces {
+    @include panel-controls;
+
+    padding: 14px;
+    gap: 14px;
+    border-radius: 24px;
+    background-color: light-dark(rgb(250 250 252 / 0.72), rgb(26 26 30 / 0.72));
+    border: 0.5px solid var(--panel-hairline);
+    box-shadow: var(--panel-shadow);
+    color: var(--panel-ink);
+
+    .workspace {
+      padding: 8px;
+      border-radius: 14px;
+      background-color: var(--panel-card);
+      box-shadow: inset 0 0 0 0.5px var(--panel-hairline);
+      transition:
+        scale var(--glass-spring-bead-ms) var(--glass-spring-bead),
+        background-color 100ms ease,
+        box-shadow 100ms ease;
+
+      .workspace-header .workspace-name-input {
+        font-size: 13px;
+        color: var(--panel-ink);
+        &::placeholder {
+          color: var(--panel-ink-2);
+        }
+      }
+
+      .workspace-preview {
+        border-radius: 8px;
+        box-shadow: inset 0 0 0 0.5px var(--panel-hairline);
+      }
+
+      &::before {
+        height: 3px;
+        width: 28%;
+        bottom: 3px;
+      }
+
+      &.workspace-active::before {
+        background-color: var(--panel-on);
+      }
+
+      &.workspace-viewing {
+        transform: none;
+        scale: 1.03;
+        background-color: var(--panel-card-hover);
+        box-shadow:
+          0 0 0 2px var(--panel-on),
+          0 8px 22px light-dark(rgb(0 0 0 / 0.14), rgb(0 0 0 / 0.4));
+      }
+
+      &.workspace-drop-target {
+        outline: 2px dashed var(--panel-on);
+      }
+    }
+
+    .add-workspace-column,
+    .add-workspace-row {
+      border-radius: 14px;
+      background-color: transparent;
+      box-shadow: inset 0 0 0 1px var(--panel-hairline);
+      color: var(--panel-ink-2);
+      transition: background-color 100ms ease;
+
+      &:hover {
+        background-color: var(--panel-hover);
+        color: var(--panel-ink);
+      }
+    }
+  }
+
+  .windows {
+    gap: 14px;
+  }
+
+  .window {
+    border-radius: 12px;
+    background-color: light-dark(rgb(250 250 252 / 0.8), rgb(30 30 34 / 0.8));
+    box-shadow:
+      inset 0 0 0 0.5px var(--panel-hairline),
+      0 6px 18px light-dark(rgb(0 0 0 / 0.12), rgb(0 0 0 / 0.4));
+    color: var(--panel-ink);
+
+    .window-header {
+      border-bottom: 0.5px solid var(--panel-hairline);
+      padding: 5px 8px;
+      font-size: 12px;
+    }
+  }
+}
+
+// ------------------------------------------------------------------ dialog
+// System dialogs (update prompts, confirmations): a solid panel of the family,
+// no header band, close turns red only on hover.
+.dialog {
+  @include panel-controls;
+
+  background-color: var(--panel-fallback);
+  border: 0.5px solid var(--panel-hairline);
+  border-radius: 18px;
+  box-shadow: var(--panel-shadow);
+  color: var(--panel-ink);
+  font-size: 13px;
+
+  .header {
+    background-color: transparent;
+    padding: 12px 12px 4px 16px;
+    font-size: 14px;
+    font-weight: 650;
+
+    .header-close {
+      border-radius: 8px;
+      color: var(--panel-ink-2);
+      transition:
+        background-color 100ms ease,
+        color 100ms ease;
+
+      &:hover {
+        background-color: var(--panel-danger-soft);
+        color: var(--panel-danger);
+      }
+    }
+  }
+
+  .content {
+    padding: 6px 16px 10px;
+    color: var(--panel-ink-2);
+  }
+
+  .footer {
+    padding: 10px 12px 12px;
+    gap: 8px;
+  }
+
+  .loader {
+    background-color: var(--panel-well);
+
+    &::after {
+      background: linear-gradient(90deg, transparent, var(--panel-on), transparent);
+    }
+  }
+}

@@ -1,4 +1,5 @@
 import { mount } from "svelte";
+import { startLiquidGlass } from "libs/ui/glass.ts";
 import App from "./App.svelte";
 import { Widget } from "@seelen-ui/lib";
 
@@ -13,3 +14,5 @@ await widget.window.setFocusable(true);
 mount(App, {
   target: root,
 });
+
+startLiquidGlass(".task-switcher");

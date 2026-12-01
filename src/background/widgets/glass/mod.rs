@@ -164,6 +164,13 @@ fn rect_eq(a: &RECT, b: &RECT) -> bool {
     a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom
 }
 
+fn rect_within(inner: &RECT, outer: &RECT) -> bool {
+    inner.left >= outer.left
+        && inner.top >= outer.top
+        && inner.right <= outer.right
+        && inner.bottom <= outer.bottom
+}
+
 /// Average colour of a capture, from one pixel in 61 (same sampling as `checksum`).
 fn average(pixels: &[u8]) -> [u8; 4] {
     let mut sum = [0u64; 4];
@@ -673,6 +680,21 @@ impl Engine {
                 _ => {}
             }
         }
+        // A shape gliding sideways (a preview moving to another dock icon) reads its whole
+        // path: where it rests is where it is heading. Vertical slides change nothing here.
+        if placed.moving {
+            let pad = shapes
+                .iter()
+                .map(|(shape, _, _)| {
+                    (shape.bevel * placed.dpr * shape.refraction.abs() * 1.6 + 4.0).ceil() as i32
+                })
+                .max()
+                .unwrap_or(0);
+            for at in &placed.resting {
+                region.left = region.left.min(at[0] as i32 - pad);
+                region.right = region.right.max((at[0] + at[2]).ceil() as i32 + pad);
+            }
+        }
         if let Some(monitor) = monitor_rect(webview) {
             region.left = region.left.max(monitor.left);
             region.top = region.top.max(monitor.top);
@@ -692,8 +714,11 @@ impl Engine {
         // queues them. During a slide nothing is queued: the backdrop is read
         // over the full window height, so it stays valid for the whole slide.
         let region_changed = !rect_eq(&region, &surface.region);
+        // a slide stays inside what was read before it, except a glide to somewhere new
+        let outgrown = moving && !surface.placeholder && !rect_within(&region, &surface.region);
         let capture_due = !surface.capture_pending
             && (surface.backdrop.is_none()
+                || outgrown
                 || (!moving && (now >= surface.next_capture || region_changed)));
         if capture_due {
             let queued = self.capture.request(CaptureRequest {

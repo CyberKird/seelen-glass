@@ -1,5 +1,28 @@
 $itemSize: 256px;
 
+// the popover sits in a stage (a card poured out of a bottom dock glides inside it)
+body:has(.weg-preview-stage) {
+  background-color: transparent;
+  overflow: hidden;
+
+  > #root {
+    width: min-content;
+    height: min-content;
+    overflow: hidden;
+  }
+}
+
+.weg-preview-stage[data-poured] {
+  overflow: clip;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+
+  .weg-item-preview-container {
+    margin: 0 0 0 0;
+  }
+}
+
 .weg-item-preview-container {
   width: max-content;
   padding: var(--spacing-xs);

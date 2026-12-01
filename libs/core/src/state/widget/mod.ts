@@ -80,6 +80,16 @@ export class Widget extends WidgetBasics {
     });
   }
 
+  private hoverArea: ((window: Rect) => Rect) | null = null;
+
+  /**
+   * Narrows what keeps a hovered popup open to a part of its window, e.g. a card that moves
+   * inside a wider transparent stage. Receives the window rect, returns screen px.
+   */
+  public setHoverArea(area: ((window: Rect) => Rect) | null): void {
+    this.hoverArea = area;
+  }
+
   /** Returns if the widget is ready */
   get isReady(): boolean {
     return this.runtimeState.ready;
@@ -104,7 +114,7 @@ export class Widget extends WidgetBasics {
   private applyPopupPreset(toggleOnTrigger: boolean): void {
     // The trigger decides the mode: the same popup can be hovered with a mouse and tapped on touch.
     const hoverDismissal = new HoverDismissal(
-      () => this.rect,
+      () => this.hoverArea?.(this.rect) ?? this.rect,
       () => this.hide(),
     );
     let focusable = true;

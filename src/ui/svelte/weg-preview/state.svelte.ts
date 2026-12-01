@@ -31,8 +31,30 @@ let hwnds = $state<string[]>([]);
 // Bumped on every trigger: the popup may be re-triggered for another dock item while visible.
 let triggerCount = $state(0);
 
+/** Set when the dock pours the card out of its pill: where the icon is and how wide the stage is (CSS px). */
+export interface PreviewStage {
+  anchorX: number;
+  width: number;
+  /** the dock pill's extent: the card stays over it, so it always rises out of the glass */
+  left: number;
+  right: number;
+}
+let stage = $state<PreviewStage | null>(null);
+
 Widget.self.onTrigger(({ customArgs }) => {
   hwnds = (customArgs?.hwnds as string[]) ?? [];
+  const anchorX = Number(customArgs?.stageAnchorX);
+  const width = Number(customArgs?.stageWidth);
+  const left = Number(customArgs?.stageLeft);
+  const right = Number(customArgs?.stageRight);
+  stage = Number.isFinite(anchorX) && width > 0 && width < 32768
+    ? {
+      anchorX,
+      width,
+      left: Number.isFinite(left) ? left : 0,
+      right: Number.isFinite(right) && right > left ? right : width,
+    }
+    : null;
   triggerCount++;
 });
 
@@ -63,6 +85,10 @@ class PreviewState {
 
   get triggerCount(): number {
     return triggerCount;
+  }
+
+  get stage(): PreviewStage | null {
+    return stage;
   }
 
   get currentInteractables(): UserAppWindow[] {

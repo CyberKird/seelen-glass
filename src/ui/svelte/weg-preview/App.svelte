@@ -2,7 +2,8 @@
   import { invoke, SeelenCommand, Widget } from "@seelen-ui/lib";
   import type { Rect as PreviewRect } from "@seelen-ui/lib/types";
   import { Icon } from "libs/ui/svelte/components/Icon/index.ts";
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
+  import { emit, listen } from "@tauri-apps/api/event";
   import { t } from "./i18n/index.ts";
   import { previewState } from "./state.svelte.ts";
   import {
@@ -15,11 +16,21 @@
 
   /** Surfaces are released if the hide fade did not reach opacity 0 by then (no animation). */
   const HIDE_RELEASE_MS = 250;
+  /** Closest a poured card comes to the edges of its stage (CSS px). */
+  const STAGE_EDGE = 8;
+  /** Keeps the card's base on the pill's flat top, clear of its rounded ends (CSS px). */
+  const PILL_INSET = 14;
 
   const widget = Widget.getCurrent();
 
+  let stageEl: HTMLDivElement;
+  let glideEl: HTMLDivElement;
   let container: HTMLDivElement;
   let list: HTMLDivElement;
+  /** Where the card sits in a poured stage (CSS px), and where it sat while shown (null = hidden). */
+  let cardLeft = $state(0);
+  let placedLeft: number | null = null;
+  let shownWindows = "";
   let liveWindows = $state<string[]>([]);
   let previewChecked = $state(false);
 
@@ -29,6 +40,11 @@
   let viewport: PreviewRect = { left: 0, top: 0, right: 0, bottom: 0 };
   let frame = 0;
   let releaseTimer: ReturnType<typeof setTimeout> | undefined;
+  /**
+   * DWM shows a new picture in the next composition, the webview its new title ~2 frames later: new
+   * windows wait two frames so picture and title change together.
+   */
+  let settleFrames = 0;
 
   const live = new LivePreviewController({
     update: (session, frame) => invoke(SeelenCommand.UpdateWindowPreviews, { session, ...frame }),
@@ -68,11 +84,12 @@
     layoutDirty = false;
     const px = (value: number) => Math.round(value * devicePixelRatio);
     const content = contentViewport(list.getBoundingClientRect(), list);
+    // a card pouring out of the dock is partly below the window: DWM must not draw there
     viewport = {
-      left: Math.ceil(content.left * devicePixelRatio),
-      top: Math.ceil(content.top * devicePixelRatio),
-      right: Math.floor(content.right * devicePixelRatio),
-      bottom: Math.floor(content.bottom * devicePixelRatio),
+      left: Math.max(0, Math.ceil(content.left * devicePixelRatio)),
+      top: Math.max(0, Math.ceil(content.top * devicePixelRatio)),
+      right: Math.min(px(innerWidth), Math.floor(content.right * devicePixelRatio)),
+      bottom: Math.min(px(innerHeight), Math.floor(content.bottom * devicePixelRatio)),
     };
     candidates = Array.from(list.querySelectorAll<HTMLElement>("[data-preview-hwnd]"), (element) => {
       const rect = element.getBoundingClientRect();
@@ -83,10 +100,35 @@
     });
   }
 
+  /** The card pours, glides or tucks: the native surfaces have to follow it every frame. */
+  function cardMoving(): boolean {
+    return [glideEl, container, list].some((element) =>
+      element.getAnimations().some((animation) =>
+        animation instanceof CSSTransition &&
+        (animation.transitionProperty === "transform" || animation.transitionProperty === "opacity") &&
+        (animation.pending || animation.playState === "running")
+      )
+    );
+  }
+
   function render(): void {
     frame = 0;
     if (!container) return;
-    const opacity = Math.round(Number(getComputedStyle(document.documentElement).opacity) * 255);
+    if (settleFrames > 0) {
+      settleFrames--;
+      schedule();
+      return;
+    }
+    // the content fades in a beat after the glass (theme): the pictures fade with it
+    const opacity = Math.round(
+      Number(getComputedStyle(document.documentElement).opacity) * Number(getComputedStyle(list).opacity) * 255,
+    );
+    const moving = cardMoving();
+    if (moving) layoutDirty = true;
+    // A glide along the dock moves the card up to ~80 px a frame. DWM, the webview and the glass
+    // plate each show a frame at their own latency, so a picture re-placed every frame drifts off
+    // the card: it waits until the card is (nearly) where it lands.
+    const gliding = Math.abs(new DOMMatrixReadOnly(getComputedStyle(glideEl).transform).m41) > 2;
     if (!widget.visible && opacity === 0) {
       release();
       return;
@@ -100,9 +142,9 @@
       return;
     }
     if (layoutDirty) measure();
-    live.update({ targets: visiblePreviewTargets(candidates, viewport), opacity });
-    // Follow show/hide fades frame by frame so the native surfaces fade with the popup.
-    if (opacity < 255) schedule();
+    live.update({ targets: visiblePreviewTargets(candidates, viewport), opacity: gliding ? 0 : opacity });
+    // Follow show/hide fades and the card's motion frame by frame so the native surfaces stay on it.
+    if (opacity < 255 || moving) schedule();
   }
 
   function onClickPreview(hwnd: string): void {
@@ -119,16 +161,88 @@
     if (e.button === 1) invoke(SeelenCommand.WegCloseApp, { id: hwnd });
   }
 
+  /**
+   * Places the card over the hovered icon. When it is already out (moving from one icon to the
+   * next), the card glides there on a spring instead of closing and opening again: it jumps to
+   * its new place in layout and starts from the old one through a transform the theme animates.
+   */
+  async function placeCard(): Promise<void> {
+    const stage = previewState.stage;
+    if (!stage) {
+      cardLeft = 0;
+      placedLeft = null;
+      return;
+    }
+    await tick();
+    const width = container.offsetWidth;
+    // over the icon, but never past the ends of the pill (it would hang off the glass it pours from)
+    const low = Math.max(STAGE_EDGE, stage.left + PILL_INSET);
+    const high = Math.min(stage.width - STAGE_EDGE, stage.right - PILL_INSET) - width;
+    const target = Math.round(
+      high >= low ? Math.min(Math.max(stage.anchorX - width / 2, low), high) : (stage.left + stage.right - width) / 2,
+    );
+    const from = widget.visible ? placedLeft : null;
+    placedLeft = target;
+    if (from === null || Math.abs(from - target) < 0.5) {
+      cardLeft = target;
+      reportCard();
+      return;
+    }
+    glideEl.style.transition = "none";
+    glideEl.style.transform = `translateX(${from - target}px)`;
+    cardLeft = target;
+    await tick();
+    void glideEl.offsetWidth;
+    glideEl.style.removeProperty("transition");
+    glideEl.style.removeProperty("transform");
+    invalidate();
+    reportCard();
+  }
+
+  /** Tells the dock where the poured card rests (it keeps the dock up and leaves with it). */
+  let reportedCard = "";
+  function reportCard(): void {
+    const card = widget.visible && previewState.stage
+      ? { left: cardLeft, width: container.offsetWidth, height: container.offsetHeight }
+      : null;
+    const key = JSON.stringify(card);
+    if (key === reportedCard) return;
+    reportedCard = key;
+    emit("weg-preview://card", card).catch(console.error);
+  }
+
   onMount(() => {
-    const observer = new ResizeObserver(invalidate);
+    const unlistenDismiss = listen("weg-preview://dismiss", () => {
+      if (widget.visible) widget.hide();
+    });
+    // the card, not its transparent stage, keeps the hovered popup open
+    widget.setHoverArea((win) => {
+      if (!previewState.stage) return win;
+      const r = container.getBoundingClientRect();
+      const d = devicePixelRatio;
+      return {
+        left: win.left + Math.round(r.left * d),
+        top: win.top + Math.round(r.top * d),
+        right: win.left + Math.round(r.right * d),
+        bottom: win.top + Math.round(r.bottom * d),
+      };
+    });
+    const observer = new ResizeObserver(() => {
+      invalidate();
+      reportCard();
+    });
     observer.observe(container);
     observer.observe(list);
     const unsubscribe = widget.onVisibilityChange((visible) => {
       clearTimeout(releaseTimer);
       if (visible) {
         invalidate();
+        reportCard();
         return;
       }
+      placedLeft = null;
+      shownWindows = "";
+      reportCard();
       schedule();
       releaseTimer = setTimeout(() => {
         if (!widget.visible) release();
@@ -137,6 +251,7 @@
     return () => {
       observer.disconnect();
       unsubscribe();
+      unlistenDismiss.then((unlisten) => unlisten()).catch(console.error);
       release();
     };
   });
@@ -149,10 +264,18 @@
       "--weg-preview-available-height",
       `${Math.max(160, Math.floor(screen.availHeight * 0.75))}px`,
     );
-    live.clear();
-    liveWindows = [];
-    previewChecked = false;
+    // the same windows again (hovering the same icon): keep their live pictures, no blink
+    const windows = previewState.currentInteractables.map((w) => w.id).join();
+    if (windows !== shownWindows || !widget.visible) {
+      live.clear();
+      liveWindows = [];
+      previewChecked = false;
+      // measured: the webview shows a change ~2 frames after DWM does
+      if (widget.visible) settleFrames = 2;
+    }
+    shownWindows = windows;
     invalidate();
+    void placeCard();
   });
 
   // Performance mode changed while shown: switch between live surfaces and snapshots.
@@ -175,40 +298,53 @@
   });
 </script>
 
-<div bind:this={container} class="weg-item-preview-container slu-std-popover">
-  <div bind:this={list} class="weg-item-preview-list" onscroll={invalidate}>
-    {#each previewState.currentInteractables as win (win.id)}
-      {@const preview = previewState.previews.value[win.id]}
-      <div class="weg-item-preview">
-        <div class="weg-item-preview-topbar">
-          <div class="weg-item-preview-title">{win.title}</div>
-          <button
-            data-skin="transparent"
-            aria-label={$t("preview.close_window")}
-            onclick={(e) => onClosePreview(e, win.id)}
-          >
-            <Icon iconName="IoClose" />
-          </button>
-        </div>
-        <button
-          data-skin="transparent"
-          class="weg-item-preview-image-container"
-          data-preview-hwnd={win.id}
-          aria-label={win.title}
-          onclick={() => onClickPreview(win.id)}
-          onauxclick={(e) => onAuxClickPreview(e, win.id)}
-        >
-          <!-- Live windows are composed natively by DWM over this area, which stays empty. -->
-          {#if liveWindows.includes(win.id)}{:else if preview}
-            <img class="weg-item-preview-image" src="data:image/webp;base64,{preview.data}" alt={win.title} />
-          {:else}
-            <div class="weg-preview-placeholder">
-              <Icon iconName="MdOutlinePreview" />
-              <span>{$t(previewChecked ? "preview.unavailable" : "preview.loading")}</span>
+<div
+  bind:this={stageEl}
+  class="weg-preview-stage"
+  data-poured={previewState.stage ? "" : undefined}
+  style:width={previewState.stage ? `${previewState.stage.width}px` : undefined}
+>
+  <div
+    bind:this={glideEl}
+    class="weg-preview-glide"
+    style:margin-left={previewState.stage ? `${cardLeft}px` : undefined}
+  >
+    <div bind:this={container} class="weg-item-preview-container slu-std-popover">
+      <div bind:this={list} class="weg-item-preview-list" onscroll={invalidate}>
+        {#each previewState.currentInteractables as win (win.id)}
+          {@const preview = previewState.previews.value[win.id]}
+          <div class="weg-item-preview">
+            <div class="weg-item-preview-topbar">
+              <div class="weg-item-preview-title">{win.title}</div>
+              <button
+                data-skin="transparent"
+                aria-label={$t("preview.close_window")}
+                onclick={(e) => onClosePreview(e, win.id)}
+              >
+                <Icon iconName="IoClose" />
+              </button>
             </div>
-          {/if}
-        </button>
+            <button
+              data-skin="transparent"
+              class="weg-item-preview-image-container"
+              data-preview-hwnd={win.id}
+              aria-label={win.title}
+              onclick={() => onClickPreview(win.id)}
+              onauxclick={(e) => onAuxClickPreview(e, win.id)}
+            >
+              <!-- Live windows are composed natively by DWM over this area, which stays empty. -->
+              {#if liveWindows.includes(win.id)}{:else if preview}
+                <img class="weg-item-preview-image" src="data:image/webp;base64,{preview.data}" alt={win.title} />
+              {:else}
+                <div class="weg-preview-placeholder">
+                  <Icon iconName="MdOutlinePreview" />
+                  <span>{$t(previewChecked ? "preview.unavailable" : "preview.loading")}</span>
+                </div>
+              {/if}
+            </button>
+          </div>
+        {/each}
       </div>
-    {/each}
+    </div>
   </div>
 </div>

@@ -1,0 +1,33 @@
+// App icons on clear glass: the glass shows whatever is behind it, so an icon
+// can land on its own colour (a black tile over a dark window, a white page
+// over a bright one) and lose its outline. Every app icon gets a rim that
+// follows its silhouette: a hairline of light and a hairline of shade, about
+// one device pixel each, plus a faint contact shadow. Whatever the scene, one
+// of the two lines separates the icon; on colourful icons they disappear into
+// the edge. Static filter, rasterised once per icon (no animation, no blur
+// radius worth the name).
+:root {
+  // light scheme: the glass leans light, the shade line carries the edge
+  --icon-rim-light: light-dark(rgb(255 255 255 / 0.7), rgb(255 255 255 / 0.8));
+  --icon-rim-shade: light-dark(rgb(0 0 0 / 0.45), rgb(0 0 0 / 0.38));
+  --icon-rim-contact: light-dark(rgb(0 0 0 / 0.16), rgb(0 0 0 / 0.32));
+  --icon-rim: drop-shadow(0 0 0.5px var(--icon-rim-light)) drop-shadow(0 0 0.5px var(--icon-rim-shade))
+    drop-shadow(0 1px 1.5px var(--icon-rim-contact));
+}
+
+// app icons everywhere except the top bar, whose glyphs keep their own halo
+// (toolbar.scss) and are too small for a double line
+.weg-item .slu-icon-outer,
+.weg-item:hover .slu-icon-outer,
+.weg-item:active .slu-icon-outer,
+.app .app-icon,
+.folder .folder-grid .slu-icon-outer,
+.task .task-icon,
+.slu-std-popover .slu-icon-outer {
+  filter: var(--icon-rim) !important;
+}
+
+// the apps menu icons already had a soft lift on the image: the rim replaces it
+.app .app-icon img {
+  filter: none !important;
+}

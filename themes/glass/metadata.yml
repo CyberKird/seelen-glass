@@ -7,6 +7,8 @@ metadata:
     - toolbar
     - apps-menu
     - popups
+    - task-switcher
+    - flyouts
 styles:
   "@seelen/fancy-toolbar": !include styles/toolbar.scss
   "@seelen/weg": !include styles/dock.scss
@@ -24,4 +26,8 @@ styles:
   "@seelen/context-menu": !include styles/panels.scss
   "@seelen/tooltip": !include styles/panels.scss
   "@seelen/power-menu": !include styles/panels.scss
+  "@seelen/task-switcher": !include styles/coverage.scss
+  "@seelen/flyouts": !include styles/coverage.scss
+  "@seelen/workspaces-viewer": !include styles/coverage.scss
+  "@seelen/dialog": !include styles/coverage.scss
 sharedStyles: !include styles/shared.scss

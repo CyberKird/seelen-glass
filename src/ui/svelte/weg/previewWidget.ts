@@ -50,14 +50,31 @@ export async function triggerPreviewWidget(
   let y: number;
   let alignX: Alignment;
   let alignY: Alignment;
+  // A bottom dock pours its preview out of the pill: the preview window spans the monitor and
+  // rests on the pill's top edge (the glass engine melts touching glass into one body), and the
+  // card is placed inside it over the icon, so moving to another icon glides the card instead of
+  // moving the window.
+  let stage: { anchorX: number; width: number; left: number; right: number } | null = null;
 
   switch (dockSide) {
-    case SeelenWegSide.Bottom:
-      x = Math.round((viewRect.left + viewRect.right) / 2);
-      y = viewRect.top;
+    case SeelenWegSide.Bottom: {
+      const pill = itemEl.closest<HTMLElement>(".taskbar");
+      // without the auto-hide slide that may still be running
+      const slide = new DOMMatrixReadOnly(getComputedStyle(document.getElementById("root") ?? document.body).transform);
+      const pillRect = (pill ?? itemEl).getBoundingClientRect();
+      const pillTop = pillRect.top - slide.m42;
+      x = origin.x + toPhysical(globalThis.innerWidth / 2);
+      y = origin.y + toPhysical(pillTop);
       alignX = Alignment.Center;
       alignY = Alignment.End;
+      stage = {
+        anchorX: (elRect.left + elRect.right) / 2 - slide.m41,
+        width: globalThis.innerWidth,
+        left: pillRect.left - slide.m41,
+        right: pillRect.right - slide.m41,
+      };
       break;
+    }
     case SeelenWegSide.Top:
       x = Math.round((viewRect.left + viewRect.right) / 2);
       y = viewRect.bottom;
@@ -88,6 +105,12 @@ export async function triggerPreviewWidget(
       anchorRect: viewRect,
       customArgs: {
         hwnds: windows.map((w) => w.id),
+        ...(stage && {
+          stageAnchorX: stage.anchorX,
+          stageWidth: stage.width,
+          stageLeft: stage.left,
+          stageRight: stage.right,
+        }),
       },
     },
   });

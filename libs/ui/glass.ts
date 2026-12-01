@@ -180,15 +180,19 @@ export function startLiquidGlass(selector: string): void {
         motion = slide.motion;
         [dx, dy] = slide.current;
       }
+      // a page that scales its own content (the task switcher scales its monitor box by the
+      // monitor's DPI instead of using devicePixelRatio) draws radius and bevel scaled too
+      const width = (el as HTMLElement).offsetWidth;
+      const scale = width > 0 ? rect.width / width : 1;
       shapes.push({
         x: round(rect.x - dx),
         y: round(rect.y - dy),
         width: round(rect.width),
         height: round(rect.height),
-        radius: parseFloat(style.borderTopLeftRadius) || 0,
+        radius: (parseFloat(style.borderTopLeftRadius) || 0) * scale,
         opacity: round(opacity),
         refraction: num(style, "--liquid-glass-refraction", 0.55),
-        bevel: num(style, "--liquid-glass-bevel", Math.min(16, rect.height / 2)),
+        bevel: num(style, "--liquid-glass-bevel", Math.min(16, rect.height / 2 / scale)) * scale,
         dispersion: num(style, "--liquid-glass-dispersion", 0.2),
         frost: num(style, "--liquid-glass-frost", 0.12),
         tint: color(style, "--liquid-glass-tint"),

@@ -3,66 +3,11 @@
 // strong ink for what you read, softer ink for labels, filled ink for what is
 // on or selected, red only for destructive actions.
 
+@import "panel";
+
 // ------------------------------------------------------------------ surface
 .slu-std-popover {
-  // re-map the std tokens the bundled widgets already use, so every row,
-  // tile and list gets the same visible hover / pressed / selected states
-  --slu-std-fg-color: var(--panel-ink);
-  --slu-std-fg-secondary-color: var(--panel-ink-2);
-  --slu-std-fg-muted-color: var(--panel-ink-3);
-  --slu-std-fg-disabled-color: var(--panel-ink-3);
-  --slu-std-bg-light-color: var(--panel-card);
-  --slu-std-bg-dark-color: var(--panel-well);
-  --slu-std-ui-color: var(--panel-on);
-  --slu-std-ui-fg-color: var(--panel-on-ink);
-  --slu-std-ui-hover-color: var(--panel-on-hover);
-  --slu-std-ui-hover-overlay: var(--panel-hover);
-  --slu-std-ui-pressed-overlay: var(--panel-pressed);
-  --slu-std-ui-selected-overlay: var(--panel-hover);
-
-  padding: var(--panel-pad);
-  border-radius: var(--panel-radius);
-  background-color: var(--panel-fallback);
-  border: 0.5px solid var(--panel-hairline);
-  box-shadow: var(--panel-shadow);
-  color: var(--panel-ink);
-  font-size: 13px;
-  line-height: 1.35;
-
-  // same material as the dock (refraction 1.5, bevel 15, light 0.9 at -35 deg):
-  // a visible lens at the rim and the same specular line. Panels carry dense
-  // text, so the flat top is frosted (the shader keeps the bezel at the dock's
-  // light frost, so the rim still bends a sharp scene) and the tint is a bit
-  // stronger; density is added only where the scene fights the ink, so over a
-  // calm scene the panel stays glass instead of a white sheet.
-  --liquid-glass: on;
-  --liquid-glass-refraction: 1.3;
-  --liquid-glass-bevel: 16;
-  --liquid-glass-dispersion: 0.06;
-  --liquid-glass-frost: 1;
-  --liquid-glass-tint: light-dark(rgb(250 250 252 / 0.3), rgb(20 20 23 / 0.44));
-  --liquid-glass-light: 0.9;
-  --liquid-glass-light-angle: -35;
-
-  .svg-icon {
-    height: 1rem;
-  }
-
-  hr {
-    border: none;
-    height: 0;
-    border-top: 0.5px solid var(--panel-hairline);
-    margin: 4px 6px;
-  }
-
-  ::-webkit-scrollbar {
-    width: 6px;
-  }
-
-  ::-webkit-scrollbar-thumb {
-    background-color: var(--panel-pressed);
-    border-radius: 3px;
-  }
+  @include panel-surface;
 }
 
 :root[data-liquid-glass] .slu-std-popover {
@@ -80,125 +25,7 @@
 
 // ------------------------------------------------------------------ controls
 .slu-std-popover {
-  button[data-skin="transparent"],
-  button[data-skin="default"],
-  button[data-skin="solid"] {
-    border-radius: var(--panel-row-radius);
-    transition:
-      background-color 100ms ease,
-      color 100ms ease,
-      box-shadow 100ms ease;
-  }
-
-  button[data-skin="transparent"] {
-    color: inherit;
-
-    &:hover:enabled {
-      background-color: var(--panel-hover);
-    }
-    &:active:enabled {
-      background-color: var(--panel-pressed);
-    }
-  }
-
-  // off: a light card held by a hairline
-  button[data-skin="default"] {
-    background-color: var(--panel-card);
-    box-shadow: inset 0 0 0 0.5px var(--panel-hairline);
-    color: var(--panel-ink);
-
-    &:hover:enabled {
-      color: var(--panel-ink);
-      background-color: var(--panel-card-hover);
-      box-shadow:
-        inset 0 0 0 0.5px var(--panel-hairline),
-        0 1px 3px light-dark(rgb(0 0 0 / 0.1), rgb(0 0 0 / 0.3));
-    }
-    &:active:enabled {
-      background-color: var(--panel-pressed);
-      box-shadow: none;
-    }
-  }
-
-  // on: filled with ink, inverse text
-  button[data-skin="solid"] {
-    background-color: var(--panel-on);
-    color: var(--panel-on-ink);
-    box-shadow: 0 1px 3px light-dark(rgb(0 0 0 / 0.18), rgb(0 0 0 / 0.4));
-
-    &:hover:enabled {
-      background-color: var(--panel-on-hover);
-    }
-  }
-
-  div[data-behavior="group"] {
-    border-radius: var(--panel-row-radius);
-    box-shadow: none;
-  }
-
-  // sliders: a pill well, ink fill, a paper knob at the end of the fill
-  input[type="range"][data-skin="flat"] {
-    height: 22px;
-    border-radius: 11px;
-    background: var(--panel-well);
-    box-shadow: inset 0 0 0 0.5px var(--panel-hairline);
-    cursor: pointer;
-
-    &::-webkit-slider-thumb {
-      box-sizing: border-box;
-      width: 22px;
-      height: 22px;
-      border-radius: 50%;
-      // the dock's pearl, at knob size: lit top, warm white, soft shade under it
-      background: radial-gradient(circle at 50% 30%, #ffffff 0 34%, #ebe8e1 62%, #c9c4ba 100%);
-      border: 2.5px solid var(--panel-on);
-      box-shadow:
-        -100vw 0 0 calc(100vw - 11px) var(--panel-on),
-        0 1px 3px rgb(0 0 0 / 0.3);
-
-      // dark: the fill is white ink, a white pearl would vanish on it
-      @media (prefers-color-scheme: dark) {
-        background: var(--panel-on-ink);
-      }
-    }
-  }
-
-  input[type="checkbox"][data-skin="switch"] {
-    // off must still read as a control: a clearly darker track than the panel
-    background-color: light-dark(rgb(0 0 0 / 0.2), rgb(255 255 255 / 0.22));
-    box-shadow: inset 0 0 0 0.5px var(--panel-hairline);
-
-    &::before {
-      background-color: light-dark(#ffffff, #d4d4d8);
-      box-shadow: 0 1px 2px rgb(0 0 0 / 0.25);
-    }
-    &:checked {
-      background-color: var(--panel-on);
-      &::before {
-        background-color: var(--panel-on-ink);
-      }
-    }
-    &:hover:enabled {
-      background-color: light-dark(rgb(0 0 0 / 0.28), rgb(255 255 255 / 0.3));
-      &:checked {
-        background-color: var(--panel-on-hover);
-      }
-    }
-  }
-
-  input[type="text"][data-skin="default"],
-  input[type="search"][data-skin="default"],
-  input[type="password"][data-skin="default"],
-  select[data-skin="default"] {
-    background-color: var(--panel-card);
-    border: 0.5px solid var(--panel-hairline);
-    border-radius: var(--panel-row-radius);
-    padding: 0.4em 0.7em;
-
-    &:hover:enabled {
-      border-color: var(--panel-ink-3);
-    }
-  }
+  @include panel-controls;
 }
 
 // section labels: small, soft ink, not shouting

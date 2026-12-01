@@ -141,6 +141,28 @@ float fusedD(int s, float2 p)
     return fusedSD(s, p, g, lk, tn);
 }
 
+// Two plates draw one melted body: each draws only its own side of the joint line. A
+// shape hanging from another one (fuse.z != 0) stops at the line; the glass it hangs
+// from leaves the hanging shape's side to it wherever that shape can reach (its width
+// plus the neck), so a tall window (the dock under a preview) never draws the body twice.
+bool otherPlatesSide(int s, float2 p)
+{
+    if (fuse[s].x <= 0.0)
+        return false;
+    if (fuse[s].z != 0.0)
+        return (p.y - fuse[s].y) * fuse[s].z < 0.0;
+    float k = fuse[s].x;
+    [loop]
+    for (int j = 0; j < (int)shapeCount; j++)
+    {
+        if (fuse[j].w < 0.5 || fuse[j].z == 0.0)
+            continue;
+        if ((p.y - fuse[j].y) * fuse[j].z >= 0.0 && p.x > rects[j].x - k && p.x < rects[j].x + rects[j].z + k)
+            return true;
+    }
+    return false;
+}
+
 float luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 
 #if DEBUG_BG
@@ -218,6 +240,8 @@ float4 ps_glass(VSOut i) : SV_Target
     {
         if (fuse[s].w > 0.5)
             continue; // a ghost: drawn by its own plate
+        if (otherPlatesSide(s, p))
+            continue;
         float4 rc = rects[s];
         float2 halfSize = rc.zw * 0.5;
         float2 center = rc.xy + halfSize;
@@ -229,6 +253,11 @@ float4 ps_glass(VSOut i) : SV_Target
         float opacity = mLook.w;
         bool fused = fuse[s].x > 0.0;
         float minSide = min(rc.z, rc.w);
+
+        // far outside the glass even the widest shadow is below 1/255: skip the
+        // backdrop reads (wide plates, e.g. a preview stage spanning the monitor)
+        if (d > 160.0)
+            continue;
 
         // how bright the scene right behind is (blurred), drives the adaptive parts
         float bgL = luma(sampleSoft(screenPx));

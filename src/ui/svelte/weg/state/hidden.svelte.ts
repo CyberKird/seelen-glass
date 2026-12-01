@@ -4,6 +4,17 @@ import { settingsState } from "./settings.svelte.ts";
 import { systemState } from "./system.svelte.ts";
 import { windowsState } from "./windows.svelte.ts";
 import { isThisWebviewFocused, isTouchPrimary } from "libs/ui/svelte/utils";
+import { emit, listen } from "@tauri-apps/api/event";
+
+/**
+ * The window preview poured out of this dock (CSS px in this dock's coordinates: it rests on the
+ * pill's top edge), reported by the preview itself when it opens, glides or closes. The card is an
+ * extension of the pill: the cursor on it keeps the dock up, and the dock never leaves without it.
+ */
+let _previewCard = $state<{ left: number; width: number; height: number } | null>(null);
+listen<{ left: number; width: number; height: number } | null>("weg-preview://card", ({ payload }) => {
+  _previewCard = payload && payload.width > 0 && payload.height > 0 ? payload : null;
+}).catch(console.error);
 
 const isSwitchingWorkspace = $derived(virtualDesktops.value.switching);
 
@@ -30,6 +41,12 @@ const _cursorVsDock = $derived.by(() => {
     const left = w.left + pill.left * scale - 6;
     const right = w.left + pill.right * scale + 6;
     onPill = x >= left && x <= right && y >= r.top - 6 && y <= r.bottom + 2;
+    const card = _previewCard;
+    if (card && !onPill) {
+      const bottom = w.top + pill.top * scale;
+      onPill = x >= w.left + card.left * scale - 4 && x <= w.left + (card.left + card.width) * scale + 4 &&
+        y >= bottom - card.height * scale - 4 && y <= bottom + 2;
+    }
   }
   return { near: nearBox, onPill };
 });
@@ -128,6 +145,8 @@ $effect.root(() => {
       const grace = _mouseNearDock && !_enteredDock ? delayToHide : 0;
       timeout = setTimeout(() => {
         _hiddenByAutohide = true;
+        // the poured card goes back with the dock in the same frame, not one dismissal later
+        if (_previewCard) emit("weg-preview://dismiss").catch(console.error);
       }, grace);
     } else {
       if (flush) {
