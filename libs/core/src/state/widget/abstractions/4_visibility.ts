@@ -3,7 +3,7 @@ import { Widget_3 } from "./3_autosize.ts";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
 /** Max time given to widgets to play their hide animation before the window is really hidden */
-const HIDE_ANIMATION_MAX_MS = 200;
+const HIDE_ANIMATION_MAX_MS = 140;
 
 const debouncedClose = debounce(async () => {
   const window = getCurrentWindow();
@@ -11,7 +11,7 @@ const debouncedClose = debounce(async () => {
   if (!(await window.isVisible())) {
     await window.close();
   }
-}, 30_000);
+}, 15 * 60_000);
 
 export class Widget_4 extends Widget_3 {
   protected _destroyOnHide = false;

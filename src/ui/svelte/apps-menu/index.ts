@@ -1,5 +1,6 @@
 import { getRootContainer } from "libs/ui/react/utils/index.ts";
 import { mount } from "svelte";
+import { startLiquidGlass } from "libs/ui/glass.ts";
 import App from "./App.svelte";
 import { Widget } from "@seelen-ui/lib";
 import { onTriggered } from "./state/positioning.svelte.ts";
@@ -23,3 +24,5 @@ widget.onTrigger(async (args) => {
 mount(App, {
   target: getRootContainer(),
 });
+
+startLiquidGlass('.apps-menu[data-fullscreen="false"]');

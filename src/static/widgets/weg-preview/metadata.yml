@@ -6,5 +6,5 @@ metadata:
 instances: Single
 loader: Internal
 preset: Popup
-lazy: true
+lazy: false
 hidden: true

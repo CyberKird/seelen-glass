@@ -1,0 +1,886 @@
+// Panels: every popup of the shell is one family of "regular" liquid glass.
+// Tokens live in shared.scss (--panel-*). Hierarchy comes from ink contrast:
+// strong ink for what you read, softer ink for labels, filled ink for what is
+// on or selected, red only for destructive actions.
+
+// ------------------------------------------------------------------ surface
+.slu-std-popover {
+  // re-map the std tokens the bundled widgets already use, so every row,
+  // tile and list gets the same visible hover / pressed / selected states
+  --slu-std-fg-color: var(--panel-ink);
+  --slu-std-fg-secondary-color: var(--panel-ink-2);
+  --slu-std-fg-muted-color: var(--panel-ink-3);
+  --slu-std-fg-disabled-color: var(--panel-ink-3);
+  --slu-std-bg-light-color: var(--panel-card);
+  --slu-std-bg-dark-color: var(--panel-well);
+  --slu-std-ui-color: var(--panel-on);
+  --slu-std-ui-fg-color: var(--panel-on-ink);
+  --slu-std-ui-hover-color: var(--panel-on-hover);
+  --slu-std-ui-hover-overlay: var(--panel-hover);
+  --slu-std-ui-pressed-overlay: var(--panel-pressed);
+  --slu-std-ui-selected-overlay: var(--panel-hover);
+
+  padding: var(--panel-pad);
+  border-radius: var(--panel-radius);
+  background-color: var(--panel-fallback);
+  border: 0.5px solid var(--panel-hairline);
+  box-shadow: var(--panel-shadow);
+  color: var(--panel-ink);
+  font-size: 13px;
+  line-height: 1.35;
+
+  --liquid-glass: on;
+  --liquid-glass-refraction: 0.55;
+  --liquid-glass-bevel: 14;
+  --liquid-glass-dispersion: 0.04;
+  --liquid-glass-frost: 1;
+  --liquid-glass-tint: light-dark(rgb(246 246 248 / 0.64), rgb(26 26 30 / 0.62));
+  --liquid-glass-light: 0.6;
+  --liquid-glass-light-angle: -35;
+
+  .svg-icon {
+    height: 1rem;
+  }
+
+  hr {
+    border: none;
+    height: 0;
+    border-top: 0.5px solid var(--panel-hairline);
+    margin: 4px 6px;
+  }
+
+  ::-webkit-scrollbar {
+    width: 6px;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background-color: var(--panel-pressed);
+    border-radius: 3px;
+  }
+}
+
+:root[data-liquid-glass] .slu-std-popover {
+  background-color: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+// ------------------------------------------------------------------ controls
+.slu-std-popover {
+  button[data-skin="transparent"],
+  button[data-skin="default"],
+  button[data-skin="solid"] {
+    border-radius: var(--panel-row-radius);
+    transition:
+      background-color 100ms ease,
+      color 100ms ease,
+      box-shadow 100ms ease;
+  }
+
+  button[data-skin="transparent"] {
+    color: inherit;
+
+    &:hover:enabled {
+      background-color: var(--panel-hover);
+    }
+    &:active:enabled {
+      background-color: var(--panel-pressed);
+    }
+  }
+
+  // off: a light card held by a hairline
+  button[data-skin="default"] {
+    background-color: var(--panel-card);
+    box-shadow: inset 0 0 0 0.5px var(--panel-hairline);
+    color: var(--panel-ink);
+
+    &:hover:enabled {
+      color: var(--panel-ink);
+      background-color: var(--panel-card-hover);
+      box-shadow:
+        inset 0 0 0 0.5px var(--panel-hairline),
+        0 1px 3px light-dark(rgb(0 0 0 / 0.1), rgb(0 0 0 / 0.3));
+    }
+    &:active:enabled {
+      background-color: var(--panel-pressed);
+      box-shadow: none;
+    }
+  }
+
+  // on: filled with ink, inverse text
+  button[data-skin="solid"] {
+    background-color: var(--panel-on);
+    color: var(--panel-on-ink);
+    box-shadow: 0 1px 3px light-dark(rgb(0 0 0 / 0.18), rgb(0 0 0 / 0.4));
+
+    &:hover:enabled {
+      background-color: var(--panel-on-hover);
+    }
+  }
+
+  div[data-behavior="group"] {
+    border-radius: var(--panel-row-radius);
+    box-shadow: none;
+  }
+
+  // sliders: a pill well, ink fill, a paper knob at the end of the fill
+  input[type="range"][data-skin="flat"] {
+    height: 22px;
+    border-radius: 11px;
+    background: var(--panel-well);
+    box-shadow: inset 0 0 0 0.5px var(--panel-hairline);
+    cursor: pointer;
+
+    &::-webkit-slider-thumb {
+      box-sizing: border-box;
+      width: 22px;
+      height: 22px;
+      border-radius: 50%;
+      background: var(--panel-on-ink);
+      border: 3px solid var(--panel-on);
+      box-shadow: -100vw 0 0 calc(100vw - 11px) var(--panel-on);
+    }
+  }
+
+  input[type="checkbox"][data-skin="switch"] {
+    // off must still read as a control: a clearly darker track than the panel
+    background-color: light-dark(rgb(0 0 0 / 0.2), rgb(255 255 255 / 0.22));
+    box-shadow: inset 0 0 0 0.5px var(--panel-hairline);
+
+    &::before {
+      background-color: light-dark(#ffffff, #d4d4d8);
+      box-shadow: 0 1px 2px rgb(0 0 0 / 0.25);
+    }
+    &:checked {
+      background-color: var(--panel-on);
+      &::before {
+        background-color: var(--panel-on-ink);
+      }
+    }
+    &:hover:enabled {
+      background-color: light-dark(rgb(0 0 0 / 0.28), rgb(255 255 255 / 0.3));
+      &:checked {
+        background-color: var(--panel-on-hover);
+      }
+    }
+  }
+
+  input[type="text"][data-skin="default"],
+  input[type="search"][data-skin="default"],
+  input[type="password"][data-skin="default"],
+  select[data-skin="default"] {
+    background-color: var(--panel-card);
+    border: 0.5px solid var(--panel-hairline);
+    border-radius: var(--panel-row-radius);
+    padding: 0.4em 0.7em;
+
+    &:hover:enabled {
+      border-color: var(--panel-ink-3);
+    }
+  }
+}
+
+// section labels: small, soft ink, not shouting
+.media-popup .media-control-label,
+.user-popup .user-label,
+.network-popup .network-section-title,
+.bluetooth-popup .bt-list-title,
+.quick-settings .quick-settings-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: none;
+  color: var(--panel-ink-2);
+  padding-inline: 6px;
+}
+
+// ------------------------------------------------------------------ tooltip
+.slu-std-popover.tooltip {
+  --liquid-glass-bevel: 6;
+  --liquid-glass-refraction: 0.3;
+  --liquid-glass-frost: 0.9;
+  --liquid-glass-tint: light-dark(rgb(248 248 250 / 0.62), rgb(26 26 30 / 0.6));
+  padding: 4px 9px;
+  border-radius: 9px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+// ------------------------------------------------------------------ context menu
+.slu-std-popover.context-menu {
+  --liquid-glass-bevel: 10;
+  padding: 5px;
+  gap: 1px;
+  border-radius: 14px;
+  min-width: 210px;
+
+  .menu-item {
+    padding: 6px 9px;
+    border-radius: 9px;
+    gap: 10px;
+
+    .svg-icon {
+      color: var(--panel-ink-2);
+    }
+
+    .menu-item-label {
+      font-weight: 500;
+    }
+
+    &.danger {
+      color: var(--panel-danger);
+      &:hover:enabled {
+        background-color: var(--panel-danger-soft);
+      }
+    }
+  }
+
+  hr {
+    margin: 3px 8px;
+  }
+}
+
+// ------------------------------------------------------------------ calendar
+.calendar-popup {
+  padding: 12px;
+
+  .calendar-header {
+    margin-bottom: 8px;
+
+    .calendar-date {
+      font-size: 15px;
+      font-weight: 650;
+      letter-spacing: -0.01em;
+      border-radius: var(--panel-row-radius);
+
+      &:hover {
+        background-color: var(--panel-hover);
+      }
+    }
+
+    .calendar-navigator {
+      width: 30px;
+      height: 30px;
+      padding: 0;
+      border-radius: 50%;
+      color: var(--panel-ink-2);
+
+      &:hover:enabled {
+        color: var(--panel-ink);
+      }
+    }
+  }
+
+  .calendar-weekdays .calendar-weekday {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--panel-ink-3);
+    padding: 4px 0;
+  }
+
+  .calendar-days,
+  .calendar-week {
+    gap: 2px;
+  }
+
+  .calendar-cell {
+    border-radius: 50%;
+    font-variant-numeric: tabular-nums;
+    font-weight: 500;
+    transition: background-color 100ms ease;
+
+    &:hover {
+      background-color: var(--panel-hover);
+    }
+
+    &.calendar-cell-off-month {
+      color: var(--panel-ink-3);
+      font-weight: 400;
+    }
+
+    // today: a solid ink disc, the one strong mark on the page
+    &.calendar-cell-today {
+      color: var(--panel-on-ink);
+      background-color: var(--panel-on);
+      font-weight: 700;
+      box-shadow: 0 1px 4px light-dark(rgb(0 0 0 / 0.25), rgb(0 0 0 / 0.5));
+
+      &:hover {
+        background-color: var(--panel-on-hover);
+      }
+    }
+
+    // another picked day: a ring, so it never competes with today
+    &.calendar-cell-selected:not(.calendar-cell-today) {
+      background-color: transparent;
+      color: var(--panel-ink);
+      box-shadow: inset 0 0 0 1.5px var(--panel-on);
+
+      &:hover {
+        background-color: var(--panel-hover);
+      }
+    }
+  }
+
+  .calendar-year-view .calendar-month-cell {
+    border-radius: var(--panel-row-radius);
+
+    &:hover {
+      background-color: var(--panel-hover);
+    }
+
+    &.calendar-month-cell-current {
+      color: var(--panel-on-ink);
+      background-color: var(--panel-on);
+    }
+  }
+}
+
+// ------------------------------------------------------------------ quick settings
+.quick-settings {
+  gap: 6px;
+
+  .radio-buttons-container {
+    gap: 6px;
+    margin-bottom: 4px;
+
+    .radio-button {
+      min-height: 76px;
+      border-radius: 14px;
+      gap: 6px;
+
+      .svg-icon {
+        height: 1.6rem;
+      }
+
+      .radio-button-label {
+        font-size: 12px;
+        font-weight: 600;
+      }
+    }
+  }
+
+  .quick-settings-item {
+    grid-template-columns: 30px 1fr 40px;
+    gap: 6px;
+    padding-inline: 2px;
+
+    > button[data-skin="transparent"] {
+      width: 30px;
+      height: 30px;
+      padding: 0;
+      border-radius: 50%;
+      color: var(--panel-ink-2);
+    }
+  }
+
+  .quick-settings-percentage {
+    font-size: 12px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    color: var(--panel-ink-2);
+    text-align: right;
+  }
+
+  .quick-settings-footer {
+    margin-top: 2px;
+    padding-top: 6px;
+    border-top: 0.5px solid var(--panel-hairline);
+
+    button {
+      width: 32px;
+      height: 32px;
+      padding: 0;
+      border-radius: 50%;
+      color: var(--panel-ink-2);
+    }
+  }
+}
+
+// ------------------------------------------------------------------ media
+.media-popup {
+  .media-main-view,
+  .media-device-view {
+    gap: 6px;
+  }
+
+  .media-control-volume > button {
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    border-radius: 50%;
+    flex-shrink: 0;
+    color: var(--panel-ink-2);
+  }
+
+  .media-device-group {
+    gap: 1px;
+  }
+
+  .media-device {
+    padding: 3px 4px 3px 6px;
+    border-radius: var(--panel-row-radius);
+    transition: background-color 100ms ease;
+
+    &:hover {
+      background-color: var(--panel-hover);
+    }
+
+    .media-device-name {
+      font-weight: 500;
+    }
+
+    // multimedia / communications default: small pills, filled = default device
+    div[data-behavior="group"] {
+      gap: 2px;
+      padding: 2px;
+      border-radius: 9px;
+      background-color: var(--panel-well);
+
+      > button {
+        width: 24px;
+        height: 22px;
+        padding: 0;
+        border-radius: 7px !important;
+      }
+
+      > button[data-skin="default"] {
+        background-color: transparent;
+        box-shadow: none;
+        color: var(--panel-ink-2);
+
+        &:hover:enabled {
+          background-color: var(--panel-card-hover);
+          color: var(--panel-ink);
+        }
+      }
+    }
+
+    > button[data-skin="transparent"] {
+      width: 28px;
+      height: 28px;
+      padding: 0;
+      color: var(--panel-ink-2);
+    }
+  }
+
+  .media-device-view .media-device-footer {
+    border-top: 0.5px solid var(--panel-hairline);
+  }
+}
+
+.media-session {
+  border-radius: 14px;
+  padding: 10px;
+  isolation: isolate;
+  box-shadow: inset 0 0 0 0.5px var(--panel-hairline);
+
+  // artwork wash, then a scrim in the panel tone so the text keeps its contrast
+  .media-session-blurred-thumbnail {
+    filter: blur(18px) saturate(1.3);
+    opacity: 0.9;
+  }
+
+  &::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    background: light-dark(rgb(250 250 252 / 0.62), rgb(20 20 24 / 0.6));
+    pointer-events: none;
+  }
+
+  .media-session-thumbnail-container {
+    height: 52px;
+
+    .media-session-thumbnail {
+      border-radius: 9px;
+      box-shadow: 0 2px 8px rgb(0 0 0 / 0.25);
+    }
+  }
+
+  .media-session-app-icon {
+    position: relative;
+    z-index: 1;
+  }
+
+  .media-session-info {
+    align-items: flex-start;
+
+    .media-session-title,
+    .media-session-author,
+    .media-session-time {
+      text-shadow: none;
+    }
+
+    .media-session-title {
+      font-size: 13px;
+      font-weight: 650;
+      color: var(--panel-ink);
+    }
+
+    .media-session-author {
+      font-size: 12px;
+      color: var(--panel-ink-2);
+    }
+  }
+
+  .media-session-progress {
+    .media-session-time {
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+      color: var(--panel-ink-2);
+      text-shadow: none;
+    }
+
+    .media-session-progress-bar {
+      height: 5px;
+      background: var(--panel-well);
+    }
+  }
+
+  .media-session-actions button {
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    border-radius: 50%;
+    color: var(--panel-ink);
+  }
+}
+
+// ------------------------------------------------------------------ network / bluetooth
+.network-popup,
+.bluetooth-popup {
+  .network-radio-control,
+  .bluetooth-radio-control {
+    border-radius: var(--panel-row-radius);
+    background-color: var(--panel-card);
+    box-shadow: inset 0 0 0 0.5px var(--panel-hairline);
+    font-weight: 600;
+  }
+
+  .network-section,
+  .bt-list {
+    border-bottom-color: var(--panel-hairline) !important;
+  }
+
+  .wlan-entry,
+  .bt-device,
+  .adapter-entry,
+  .hotspot-entry {
+    border-radius: var(--panel-row-radius);
+    transition: background-color 100ms ease;
+
+    &:hover {
+      background-color: var(--panel-hover);
+    }
+  }
+
+  .wlan-entry-selected,
+  .bt-device-selected {
+    background-color: var(--panel-hover);
+    box-shadow: inset 0 0 0 0.5px var(--panel-hairline);
+  }
+
+  .wlan-entry-ssid,
+  .bt-device-name,
+  .adapter-entry-name {
+    font-weight: 600;
+    color: var(--panel-ink);
+  }
+
+  .wlan-entry-band {
+    background-color: var(--panel-well);
+  }
+
+  .bt-device-error {
+    background-color: var(--panel-danger-soft);
+    color: var(--panel-danger);
+  }
+
+  .network-footer,
+  .bluetooth-footer {
+    border-top: 0.5px solid var(--panel-hairline);
+    padding-top: 4px;
+
+    button {
+      width: 100%;
+      justify-content: flex-start;
+      padding: 7px 10px;
+      font-weight: 500;
+      color: var(--panel-ink-2);
+
+      &:hover:enabled {
+        color: var(--panel-ink);
+      }
+    }
+  }
+}
+
+.network-popup .network-section,
+.bluetooth-popup .bt-list {
+  border-bottom: 0.5px solid var(--panel-hairline);
+}
+
+// ------------------------------------------------------------------ notifications
+.notifications-popup {
+  .notifications-popup-header {
+    padding: 2px 2px 4px 8px;
+
+    > span {
+      font-size: 15px;
+      font-weight: 650;
+      letter-spacing: -0.01em;
+    }
+
+    button {
+      font-weight: 500;
+      padding: 5px 10px;
+    }
+  }
+
+  .notifications-popup-empty {
+    height: 160px;
+    font-weight: 500;
+    color: var(--panel-ink-3);
+  }
+
+  .notifications-popup-footer {
+    border-top: 0.5px solid var(--panel-hairline);
+    padding-top: 4px;
+
+    button {
+      font-weight: 500;
+      color: var(--panel-ink-2);
+
+      &:hover:enabled {
+        color: var(--panel-ink);
+      }
+    }
+  }
+}
+
+.notification {
+  border-radius: 14px;
+  padding: 10px 12px;
+  background-color: var(--panel-card);
+  box-shadow:
+    inset 0 0 0 0.5px var(--panel-hairline),
+    0 1px 3px light-dark(rgb(0 0 0 / 0.06), rgb(0 0 0 / 0.25));
+  transition:
+    scale 0.1s ease-in-out,
+    background-color 100ms ease;
+
+  &:hover {
+    background-color: var(--panel-card-hover);
+  }
+
+  .notification-header {
+    border-bottom: none;
+    padding-bottom: 0;
+    margin-bottom: 6px;
+
+    .notification-header-info {
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--panel-ink-2);
+    }
+  }
+
+  .notification-body .notification-body-content {
+    > p:first-of-type {
+      font-weight: 650;
+      color: var(--panel-ink);
+    }
+    > p:not(:first-of-type) {
+      color: var(--panel-ink-2);
+    }
+  }
+
+  .notification-body-logo-image,
+  .notification-body-hero-image {
+    border-radius: 9px;
+  }
+}
+
+// ------------------------------------------------------------------ system tray
+.system-tray {
+  gap: 1px;
+
+  .system-tray-entry {
+    gap: 2px;
+    border-radius: var(--panel-row-radius);
+  }
+
+  .system-tray-entry .system-tray-item {
+    padding: 7px 8px;
+    gap: 10px;
+
+    .system-tray-item-label {
+      font-size: 13px;
+      font-weight: 500;
+    }
+  }
+
+  .system-tray-entry .system-tray-item-pin {
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    color: var(--panel-ink-3);
+    transition: color 100ms ease;
+  }
+
+  .system-tray-entry:hover .system-tray-item-pin {
+    color: var(--panel-ink);
+  }
+}
+
+// ------------------------------------------------------------------ user menu
+.user-popup {
+  .user-profile-container {
+    padding: 6px 4px 8px;
+
+    .user-profile-picture-container {
+      .user-profile-picture,
+      .user-profile-picture-fallback {
+        box-shadow: 0 0 0 0.5px var(--panel-hairline);
+      }
+
+      .user-profile-picture-fallback {
+        background-color: var(--panel-well);
+      }
+
+      .user-profile-lock-button,
+      .user-profile-settings-button {
+        background-color: var(--panel-fallback);
+        border-color: transparent;
+        box-shadow: 0 0 0 0.5px var(--panel-hairline), 0 1px 3px rgb(0 0 0 / 0.15);
+        color: var(--panel-ink-2);
+
+        &:hover {
+          background-color: var(--panel-on);
+          color: var(--panel-on-ink);
+        }
+      }
+    }
+
+    .user-profile-information {
+      .user-profile-name span {
+        font-size: 15px;
+        font-weight: 650;
+        letter-spacing: -0.01em;
+      }
+
+      .user-profile-email {
+        color: var(--panel-ink-2);
+      }
+    }
+  }
+
+  .user-directory-summary,
+  .user-file,
+  .user-seelen-option-item {
+    border-radius: var(--panel-row-radius);
+    transition: background-color 100ms ease;
+  }
+
+  .user-directory-summary .user-directory-title {
+    font-weight: 500;
+  }
+
+  .user-directory-icon,
+  .user-seelen-option-item .svg-icon {
+    color: var(--panel-ink-2);
+  }
+
+  .user-seelen-option-item {
+    justify-content: flex-start;
+    text-align: left;
+
+    .user-seelen-option-item-title {
+      font-weight: 500;
+      text-align: left;
+    }
+  }
+
+  .user-file .user-file-date {
+    color: var(--panel-ink-3);
+  }
+
+  .user-list-extender {
+    color: var(--panel-ink);
+    font-weight: 600;
+  }
+}
+
+// ------------------------------------------------------------------ keyboard selector
+.keyboard-selector {
+  .keyboard-selector-header {
+    font-weight: 650;
+    padding: 4px 8px;
+  }
+
+  .layout {
+    border-radius: var(--panel-row-radius);
+
+    &.layout-active {
+      background-color: var(--panel-on);
+      color: var(--panel-on-ink);
+
+      .layout-info .layout-keyboard {
+        color: inherit;
+        opacity: 0.72;
+      }
+    }
+
+    &.layout-active:hover {
+      background-color: var(--panel-on-hover);
+    }
+
+    .layout-info .layout-keyboard {
+      font-weight: 500;
+    }
+  }
+}
+
+// ------------------------------------------------------------------ power menu
+// fullscreen overlay with its own card (no glass engine there): a dim scene and
+// a solid panel of the same family
+.power-menu-monitor .power-popup {
+  background-color: var(--panel-fallback);
+  border: 0.5px solid var(--panel-hairline);
+  border-radius: 24px;
+  box-shadow: var(--panel-shadow);
+  color: var(--panel-ink);
+
+  .power-menu-header .power-menu-user-info .power-menu-user-email,
+  .power-menu-updates .power-menu-updates-message,
+  .power-menu-uptime {
+    color: var(--panel-ink-2);
+  }
+
+  .power-menu-separator {
+    background-color: var(--panel-hairline);
+  }
+
+  .power-menu-list .power-menu-item {
+    border-radius: 14px;
+    background-color: var(--panel-card);
+    box-shadow: inset 0 0 0 0.5px var(--panel-hairline);
+
+    &:hover {
+      background-color: var(--panel-on);
+      color: var(--panel-on-ink);
+      box-shadow: 0 6px 16px rgb(0 0 0 / 0.2);
+    }
+
+    &:active {
+      background-color: var(--panel-on-hover);
+    }
+
+    .power-menu-item-update-badge {
+      background-color: var(--panel-danger);
+      box-shadow: 0 0 0 2px var(--panel-fallback);
+    }
+  }
+}

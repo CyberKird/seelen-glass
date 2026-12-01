@@ -1,0 +1,188 @@
+// Floating dock: one frosted pill, icons sit directly on it (no tiles), dot for open apps.
+.taskbar {
+  --dock-hover-fill: light-dark(rgb(255 255 255 / 0.34), rgb(255 255 255 / 0.16));
+  --dock-hover-ring:
+    inset 0 0 0 1px light-dark(rgb(255 255 255 / 0.55), rgb(255 255 255 / 0.22)),
+    0 0 0 1px light-dark(rgb(0 0 0 / 0.07), rgb(0 0 0 / 0.25)),
+    0 2px 6px light-dark(rgb(0 0 0 / 0.12), rgb(0 0 0 / 0.3));
+  --dock-press-fill: light-dark(rgb(255 255 255 / 0.2), rgb(255 255 255 / 0.1));
+  --dock-press-ring:
+    inset 0 0 0 1px light-dark(rgb(0 0 0 / 0.08), rgb(255 255 255 / 0.14)),
+    inset 0 1px 4px light-dark(rgb(0 0 0 / 0.2), rgb(0 0 0 / 0.4));
+  // a tiny shaded pearl: lit top, darker rim, so one side always stands off the scene
+  --dock-dot-bead: radial-gradient(circle at 50% 30%, #fffdf8 0 18%, #c6c1b7 40%, #4a4741 72%);
+  --dock-dot-shade:
+    0 0.5px 1.5px rgb(0 0 0 / 0.44),
+    0 1px 4px rgb(0 0 0 / 0.28);
+  background-color: var(--glass-bg);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow);
+}
+
+.taskbar[data-has-margin="true"],
+.taskbar[data-size="min-content"] {
+  border-radius: 22px;
+
+  > .weg-items-container {
+    border-radius: 22px;
+  }
+}
+
+.taskbar.horizontal > .weg-items-container,
+.taskbar.vertical > .weg-items-container {
+  animation: none;
+}
+
+.weg-separator {
+  .horizontal & {
+    border-left: 1px solid var(--glass-border);
+  }
+  .vertical & {
+    border-top: 1px solid var(--glass-border);
+  }
+}
+
+.weg-item {
+  background-color: transparent;
+  box-shadow: none;
+  border-radius: 12px;
+  // no movement on hover/press: an icon that moves under the cursor makes the
+  // hover flicker at its edges and the click feel like it missed
+  transition:
+    width 200ms ease,
+    height 200ms ease,
+    background-color 100ms ease,
+    box-shadow 100ms ease;
+
+  // hover is a small lens of its own: a light fill (reads on dark scenes) held by
+  // a hairline and a soft shade (reads on bright ones)
+  &:hover {
+    background-color: var(--dock-hover-fill);
+    box-shadow: var(--dock-hover-ring);
+
+    .weg-item-icon,
+    .weg-item-canvas {
+      filter: none;
+    }
+  }
+
+  &:active {
+    transform: none;
+    background-color: var(--dock-press-fill);
+    box-shadow: var(--dock-press-ring);
+  }
+}
+
+.weg-item-overlay {
+  // open app: a small lit bead of glass. Warm white with a light top, and a soft
+  // shade under it instead of an outline, so it separates from bright scenes and
+  // glows on dark ones. The focused app gets a longer, brighter pill.
+  .weg-item-open-sign {
+    width: 6px;
+    height: 6px;
+    background: var(--dock-dot-bead);
+    box-shadow: var(--dock-dot-shade);
+
+    &.weg-item-open-sign-focused,
+    &.weg-item-open-sign-attention {
+      background: var(--dock-dot-bead);
+    }
+
+    &.weg-item-open-sign-focused {
+      background: linear-gradient(#ffffff 0 30%, #ccc7bd 54%, #3a3732 100%);
+      box-shadow: var(--dock-dot-shade), 0 0 6px 1px rgb(255 252 240 / 0.45);
+
+      .horizontal & {
+        width: 14px;
+      }
+      .vertical & {
+        height: 14px;
+      }
+    }
+  }
+
+  .weg-item-badge {
+    background-color: var(--glass-ink);
+    color: var(--slu-std-ui-fg-color);
+  }
+
+  .weg-item-instance-counter-badge {
+    background-color: var(--glass-ink-soft);
+    color: var(--slu-std-ui-fg-color);
+  }
+}
+
+// Same visual size for every icon: square (tile-style) icons get the same
+// inner spacing as the others instead of filling the whole slot.
+.weg-item,
+.weg-item:has(.weg-item-icon[data-shape="square"]) {
+  padding: calc(var(--config-item-size) * 0.12);
+}
+
+.weg-item .weg-item-icon[data-shape="square"] {
+  height: 94%;
+  border-radius: 22%;
+}
+
+// The dock window itself must never paint: only the pill does.
+html,
+body,
+#root {
+  background-color: transparent !important;
+}
+
+// Media item keeps its own full-bleed layout (no icon padding).
+.weg-item.media-session-container,
+.weg-item.media-session-container:has(.weg-item-icon[data-shape="square"]) {
+  padding: 0;
+  border-radius: 12px;
+  background-color: var(--glass-hover);
+
+  &:hover {
+    transform: none;
+  }
+}
+
+.media-session-info .media-session-title {
+  white-space: nowrap !important;
+  font-size: 11px !important;
+  letter-spacing: 0 !important;
+}
+
+// Nothing playing: hide the media card, like a phone dock.
+.weg-item-drag-container:has(.media-session-title-default),
+.weg-item.media-session-container:has(.media-session-title-default) {
+  display: none;
+}
+
+// Liquid glass (seelen-glass fork): the native engine draws the glass under
+// the webview, so the pill itself stays transparent.
+.taskbar {
+  --liquid-glass: on;
+  --liquid-glass-refraction: 1.5;
+  --liquid-glass-bevel: 15;
+  --liquid-glass-dispersion: 0.06;
+  --liquid-glass-frost: 0.04;
+  --liquid-glass-tint: light-dark(rgb(255 255 255 / 0.04), rgb(18 18 20 / 0.06));
+  --liquid-glass-light: 0.9;
+  --liquid-glass-light-angle: -35;
+  }
+
+// only when the native engine is there (it marks the root), drop the CSS surface
+:root[data-liquid-glass] .taskbar {
+  background-color: transparent !important;
+  border-color: transparent;
+}
+
+// Auto-hide motion. A transition plays with the timing of the state it goes to:
+// showing lands on plain #root (decelerates into place), hiding lands on the
+// hidden state (accelerates away, shorter). The native glass replays the same
+// curve, so the plate stays under the pill. Themes live in a CSS layer, the
+// structural rule does not: !important is what lets these win.
+#root {
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+
+#root:not(:hover):has(.taskbar.hidden) {
+  transition: transform 150ms cubic-bezier(0.4, 0, 1, 1) !important;
+}

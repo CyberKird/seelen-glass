@@ -1,0 +1,198 @@
+// App drawer like Android: big rounded sheet, clean grid, icons without tiles.
+:root {
+  --columns: 8;
+  --folder-columns: 5;
+}
+
+.apps-menu {
+  background-color: light-dark(rgb(250 250 250 / 0.985), rgb(22 22 24 / 0.985));
+  border: 1px solid var(--glass-border);
+
+  &[data-fullscreen="false"] {
+    border-radius: 28px;
+    box-shadow: var(--glass-shadow);
+  }
+
+  .apps-menu-header {
+    padding: 14px 16px 6px;
+
+    input[type="search"] {
+      height: 38px;
+      border-radius: 19px;
+      padding-inline: 16px;
+      font-size: 14px;
+      background-color: var(--panel-card);
+      border: 0.5px solid var(--panel-hairline);
+      color: var(--panel-ink);
+      transition: border-color 100ms ease, background-color 100ms ease;
+
+      &::placeholder {
+        color: var(--panel-ink-3);
+      }
+
+      &:focus {
+        outline: none;
+        background-color: var(--panel-card-hover);
+        border-color: var(--panel-ink-3);
+      }
+    }
+  }
+
+  .apps-menu-footer {
+    padding: 8px 16px 12px;
+    border-top: 0.5px solid var(--panel-hairline);
+
+    .user-profile {
+      font-weight: 600;
+    }
+
+    button {
+      border-radius: 50%;
+      color: var(--panel-ink-2);
+
+      &:hover {
+        color: var(--panel-ink);
+        background-color: var(--panel-hover);
+      }
+    }
+  }
+}
+
+.pinned-view,
+.all-apps-view {
+  padding: 8px 16px 16px;
+}
+
+.pinned-view-list,
+.all-apps-view-list {
+  gap: 4px;
+}
+
+.app,
+.folder {
+  grid-template-rows: 1fr 2.1rem;
+  border-radius: 18px;
+  transition:
+    background-color 120ms ease,
+    transform 140ms ease;
+
+  &:hover {
+    background-color: var(--panel-hover);
+  }
+
+  &:active {
+    background-color: var(--panel-pressed);
+  }
+
+  // the item Enter would open: a lifted card, so it is found among 360 icons
+  &:focus-visible,
+  .apps-menu:has(.apps-menu-header input:focus) &[aria-selected="true"],
+  dialog.folder-modal:focus &[aria-selected="true"] {
+    background-color: var(--panel-card-hover);
+    box-shadow:
+      inset 0 0 0 1px var(--panel-ink-3),
+      0 2px 8px light-dark(rgb(0 0 0 / 0.1), rgb(0 0 0 / 0.3));
+    outline: none;
+  }
+
+  .app-name,
+  .folder-name {
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.25;
+    color: var(--panel-ink);
+  }
+}
+
+.app .app-icon,
+.folder .folder-grid {
+  height: auto;
+  width: min(100%, 52px);
+}
+
+.apps-menu[data-fullscreen="true"] {
+  --columns: 10;
+
+  .pinned-view,
+  .all-apps-view {
+    padding: 4vh 8vw;
+  }
+}
+
+.app,
+.folder {
+  aspect-ratio: auto;
+  grid-template-rows: auto 2.1rem;
+  padding: 14px 6px 6px;
+  gap: 8px;
+}
+
+.app .app-icon {
+  box-shadow: none;
+
+  &:not([data-shape="square"]) {
+    padding: 6%;
+    background-color: transparent;
+
+    img {
+      filter: drop-shadow(0 1px 2px rgb(0 0 0 / 0.12));
+    }
+  }
+}
+
+.folder .folder-grid {
+  box-shadow: inset 0 0 0 0.5px var(--panel-hairline);
+  background-color: var(--panel-well);
+  border-radius: 22%;
+}
+
+.folder-modal {
+  background-color: var(--panel-fallback);
+  border: 0.5px solid var(--panel-hairline);
+  border-radius: 28px;
+  box-shadow: var(--panel-shadow);
+  color: var(--panel-ink);
+
+  .folder-modal-name {
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+}
+
+.apps-menu .apps-menu-header button {
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  height: 38px;
+  padding-inline: 14px;
+  border-radius: 19px;
+  border: 0.5px solid var(--panel-hairline);
+  background-color: var(--panel-card);
+  color: var(--panel-ink);
+
+  &:hover {
+    background-color: var(--panel-card-hover);
+  }
+
+  &:active {
+    background-color: var(--panel-pressed);
+  }
+}
+
+// Real glass: the window gets a DWM acrylic backdrop and OS rounded corners
+// (applied by the SluGlass helper), so the sheet fills the window edge to edge.
+// Acrylic, not the liquid-glass engine: the helper would put its acrylic over
+// the engine's plate (double, muddy glass) and the system blur costs nothing.
+// The wash is the panels' tone, a bit denser so 360 labels stay readable.
+body #root:has(.apps-menu[data-fullscreen="false"]) {
+  padding: 0;
+}
+
+.apps-menu,
+.apps-menu[data-fullscreen="false"] {
+  background-color: light-dark(rgb(246 246 248 / 0.5), rgb(26 26 30 / 0.5));
+  color: var(--panel-ink);
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+}

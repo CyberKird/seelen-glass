@@ -1,0 +1,108 @@
+// Window previews above the dock: a card of the same "regular" glass as the
+// panels. Shown and hidden in one step: measured at 60 fps (2026-12-01), the
+// live DWM thumbnails do not follow a :root fade (show: picture at full while
+// the card is at 34%; hide: picture stays at ~95% while the card is at 23%,
+// then pops off), so any fade makes the picture float without its card.
+// No rise either: the thumbnail rects are measured once per show.
+:root,
+:root[data-widget-hidden] {
+  transition: none !important;
+}
+
+.weg-item-preview-container {
+  --liquid-glass: on;
+  --liquid-glass-refraction: 0.55;
+  --liquid-glass-bevel: 14;
+  --liquid-glass-dispersion: 0.04;
+  --liquid-glass-frost: 1;
+  --liquid-glass-tint: light-dark(rgb(246 246 248 / 0.64), rgb(26 26 30 / 0.62));
+  --liquid-glass-light: 0.6;
+  --liquid-glass-light-angle: -35;
+
+  padding: 8px;
+  background-color: var(--panel-fallback);
+  border: 0.5px solid var(--panel-hairline);
+  border-radius: var(--panel-radius);
+  box-shadow: var(--panel-shadow);
+  color: var(--panel-ink);
+
+  .weg-item-preview-list {
+    gap: 6px;
+  }
+
+  .weg-item-preview {
+    width: 232px;
+    padding: 6px;
+    gap: 6px;
+    background-color: transparent;
+    box-shadow: none;
+    border-radius: var(--panel-row-radius);
+    transition:
+      background-color 100ms ease,
+      box-shadow 100ms ease;
+
+    // the window you point at: a lifted card held by a hairline
+    &:hover {
+      background-color: var(--panel-card-hover);
+      box-shadow:
+        inset 0 0 0 0.5px var(--panel-hairline),
+        0 2px 8px light-dark(rgb(0 0 0 / 0.12), rgb(0 0 0 / 0.35));
+    }
+
+    .weg-item-preview-topbar {
+      padding-left: 4px;
+      min-height: 24px;
+
+      .weg-item-preview-title {
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--panel-ink);
+      }
+
+      // close: always readable, turns into a solid red disc when pointed at
+      button {
+        width: 24px;
+        height: 24px;
+        border-radius: 50%;
+        color: var(--panel-ink-2);
+        opacity: 1;
+        transition:
+          background-color 100ms ease,
+          color 100ms ease;
+
+        &:hover {
+          background-color: var(--panel-danger);
+          color: #ffffff;
+        }
+
+        &:active {
+          filter: brightness(0.9);
+        }
+      }
+    }
+
+    // show the whole window, letterboxed, instead of a cropped top strip
+    .weg-item-preview-image-container {
+      aspect-ratio: 16 / 10;
+      border-radius: 8px;
+      background-color: var(--panel-well);
+
+      .weg-item-preview-image {
+        object-fit: contain;
+        object-position: center;
+      }
+    }
+  }
+}
+
+:root[data-liquid-glass] .weg-item-preview-container {
+  background-color: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+// an empty card (no windows left) never shows, not even as a bead of glass
+.weg-item-preview-container:not(:has(.weg-item-preview)) {
+  --liquid-glass: off;
+  visibility: hidden;
+}

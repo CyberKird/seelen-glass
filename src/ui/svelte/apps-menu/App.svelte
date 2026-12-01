@@ -10,6 +10,13 @@
 
   let inputElement: HTMLInputElement;
 
+  // Build the search indexes now and keep them connected to a live effect: a derived read from
+  // outside any effect is recomputed on every read, so warming it from an idle callback is lost
+  // and the first keystroke pays about 250 ms. Re-runs only when the apps or settings change.
+  $effect(() => {
+    void searchState.warm;
+  });
+
   // Detect and manage query prefix
   const queryPrefix = $derived.by(() => {
     const query = searchState.searchQuery.trim();

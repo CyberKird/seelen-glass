@@ -1,0 +1,62 @@
+// Slim, quiet status bar like a phone: text only, hairline at the bottom.
+.ft-bar {
+  background-color: var(--glass-tint);
+  border-bottom: 1px solid var(--glass-border);
+  color: var(--glass-ink);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  // the bar is clear glass over any wallpaper: a soft halo in the paper colour
+  // keeps the ink readable where the scene behind has the same tone as the ink
+  text-shadow:
+    0 0 1px var(--glass-halo-soft),
+    0 0 6px var(--glass-halo-soft);
+
+  img,
+  svg,
+  .ft-bar-item-icon {
+    filter: drop-shadow(0 0 2px var(--glass-halo-soft));
+  }
+
+  &[data-has-margin="true"] {
+    border: 1px solid var(--glass-border);
+    box-shadow: var(--glass-shadow);
+  }
+}
+
+.ft-bar-item {
+  &.ft-bar-item-clickable {
+    border-radius: 8px;
+    transition: background-color 120ms ease;
+
+    &:hover {
+      background-color: var(--glass-hover);
+    }
+
+    &:active {
+      background-color: var(--glass-pressed);
+    }
+  }
+}
+
+.ft-bar-item-badge {
+  background-color: var(--glass-ink);
+  color: var(--slu-std-ui-fg-color);
+}
+
+// Liquid glass (seelen-glass fork)
+.ft-bar {
+  --liquid-glass: on;
+  --liquid-glass-refraction: 1.4;
+  --liquid-glass-bevel: 10;
+  --liquid-glass-dispersion: 0.1;
+  --liquid-glass-frost: 0.3;
+  --liquid-glass-tint: light-dark(rgb(255 255 255 / 0.16), rgb(18 18 20 / 0.2));
+  --liquid-glass-light: 0.7;
+  --liquid-glass-light-angle: 0;
+  }
+
+:root[data-liquid-glass] .ft-bar {
+  background-color: transparent !important;
+  border-bottom-color: transparent;
+}

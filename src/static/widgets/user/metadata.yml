@@ -7,7 +7,7 @@ instances: Single
 loader: Internal
 preset: Popup
 hidden: true
-lazy: true
+lazy: false
 settings:
   - type: select
     key: displayNameSource

@@ -1,0 +1,73 @@
+// Monochrome palette: black ink on light, white ink on dark. No accent color.
+:root {
+  --glass-bg: light-dark(rgb(250 250 250 / 0.9), rgb(24 24 26 / 0.9));
+  --glass-tint: light-dark(rgb(255 255 255 / 0.3), rgb(20 20 22 / 0.35));
+  --glass-bg-strong: light-dark(rgb(255 255 255 / 0.96), rgb(30 30 32 / 0.96));
+  --glass-border: light-dark(rgb(0 0 0 / 0.07), rgb(255 255 255 / 0.09));
+  --glass-hover: light-dark(rgb(0 0 0 / 0.05), rgb(255 255 255 / 0.08));
+  --glass-pressed: light-dark(rgb(0 0 0 / 0.09), rgb(255 255 255 / 0.13));
+  --glass-ink: light-dark(#111113, #f4f4f5);
+  --glass-ink-soft: light-dark(#5b5b60, #a1a1a8);
+  // paper colour around ink that sits on clear glass (dots, small marks)
+  --glass-halo: light-dark(rgb(255 255 255 / 0.92), rgb(10 10 12 / 0.85));
+  --glass-halo-soft: light-dark(rgb(255 255 255 / 0.45), rgb(0 0 0 / 0.4));
+  --glass-shadow:
+    0 1px 2px light-dark(rgb(0 0 0 / 0.06), rgb(0 0 0 / 0.3)),
+    0 8px 24px light-dark(rgb(0 0 0 / 0.08), rgb(0 0 0 / 0.35));
+
+  --slu-std-fg-color: var(--glass-ink);
+  --slu-std-fg-secondary-color: var(--glass-ink-soft);
+  --slu-std-bg-color: var(--glass-bg-strong);
+  --slu-std-ui-color: var(--glass-ink);
+  --slu-std-ui-fg-color: light-dark(#ffffff, #111113);
+  --slu-std-ui-hover-color: light-dark(#2a2a2e, #d4d4d8);
+  --slu-std-ui-hover-overlay: var(--glass-hover);
+  --slu-std-ui-pressed-overlay: var(--glass-pressed);
+  --slu-std-ui-selected-overlay: var(--glass-hover);
+  --system-accent-color: var(--glass-ink);
+}
+
+body,
+button,
+input,
+select,
+textarea {
+  font-family: "Inter Variable", "Inter", "Segoe UI Variable Text", "Segoe UI", sans-serif;
+  font-feature-settings: "cv11", "ss01";
+  -webkit-font-smoothing: antialiased;
+  letter-spacing: -0.005em;
+}
+
+*:focus-visible {
+  outline-color: var(--glass-ink);
+}
+
+// ------------------------------------------------------------------ panels
+// One family for every popup (calendar, quick settings, menus, tooltip...).
+// Panels are "regular" glass: more frost and a stronger wash than the dock,
+// so dense text stays readable over any window. Monochrome: the only "accent"
+// is the ink itself (filled = on/selected), red is kept for destructive actions.
+:root {
+  --panel-radius: 18px;
+  --panel-pad: 8px;
+  --panel-row-radius: 10px; // panel radius minus padding: concentric corners
+  --panel-ink: var(--glass-ink);
+  --panel-ink-2: light-dark(#4a4a50, #b4b4bb);
+  --panel-ink-3: light-dark(#606067, #9a9aa2);
+  --panel-hairline: light-dark(rgb(0 0 0 / 0.1), rgb(255 255 255 / 0.11));
+  --panel-hover: light-dark(rgb(0 0 0 / 0.1), rgb(255 255 255 / 0.13));
+  --panel-pressed: light-dark(rgb(0 0 0 / 0.16), rgb(255 255 255 / 0.2));
+  --panel-card: light-dark(rgb(255 255 255 / 0.62), rgb(255 255 255 / 0.07));
+  --panel-card-hover: light-dark(rgb(255 255 255 / 0.85), rgb(255 255 255 / 0.12));
+  --panel-well: light-dark(rgb(0 0 0 / 0.08), rgb(255 255 255 / 0.1));
+  --panel-on: var(--glass-ink);
+  --panel-on-hover: light-dark(#2c2c31, #dcdce0);
+  --panel-on-ink: light-dark(#ffffff, #111113);
+  --panel-danger: light-dark(#c8232c, #ff6b6b);
+  --panel-danger-soft: light-dark(rgb(200 35 44 / 0.1), rgb(255 107 107 / 0.14));
+  --panel-fallback: light-dark(rgb(246 246 248 / 0.97), rgb(30 30 34 / 0.97));
+  --panel-shadow:
+    0 0 0 0.5px light-dark(rgb(0 0 0 / 0.12), rgb(0 0 0 / 0.5)),
+    0 2px 6px light-dark(rgb(0 0 0 / 0.08), rgb(0 0 0 / 0.3)),
+    0 12px 32px light-dark(rgb(0 0 0 / 0.14), rgb(0 0 0 / 0.45));
+}

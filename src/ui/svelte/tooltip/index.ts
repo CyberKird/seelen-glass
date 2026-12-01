@@ -1,4 +1,5 @@
 import { mount } from "svelte";
+import { startLiquidGlass } from "libs/ui/glass.ts";
 import App from "./app.svelte";
 import { Widget } from "@seelen-ui/lib";
 
@@ -15,3 +16,5 @@ await Widget.self.window.setIgnoreCursorEvents(true);
 mount(App, {
   target: root,
 });
+
+startLiquidGlass(".slu-std-popover");

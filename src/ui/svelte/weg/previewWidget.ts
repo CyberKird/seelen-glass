@@ -3,7 +3,7 @@ import { Alignment, SeelenWegSide, TriggerSource, type UserAppWindow, type Widge
 import { settingsState } from "./state/settings.svelte.ts";
 
 /** Hover time on a dock item before its preview opens. */
-const HOVER_DWELL_MS = 350;
+const HOVER_DWELL_MS = 250;
 /**
  * Moving from the item whose preview is open straight onto another item (within this time)
  * switches the preview instantly, without the dwell, like the native taskbar.

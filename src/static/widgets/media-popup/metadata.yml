@@ -7,7 +7,7 @@ instances: Single
 loader: Internal
 preset: Popup
 hidden: true
-lazy: true
+lazy: false
 plugins:
   - !extend ./toolbar-plugin.yml
   - !extend ./dock-plugin.yml

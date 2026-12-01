@@ -1,4 +1,5 @@
 import { mount } from "svelte";
+import { startLiquidGlass } from "libs/ui/glass.ts";
 import App from "./app.svelte";
 import { Widget } from "@seelen-ui/lib";
 
@@ -14,3 +15,5 @@ await widget.init({
 mount(App, {
   target: root,
 });
+
+startLiquidGlass(".slu-std-popover");

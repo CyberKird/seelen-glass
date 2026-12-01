@@ -38,10 +38,11 @@ interface SearchableItem extends StartMenuItem {
 
 export type SearchResult = SearchableItem | SystemSettingEntry;
 
-const _itemsWhereToSearch: SearchableItem[] = $derived.by(() => {
+/** Items that can be searched; folders are only part of the default list while searching. */
+function collectSearchableItems(includeFolders: boolean): SearchableItem[] {
   const allItems: StartMenuItem[] = [
     ...globalState.allItems,
-    ...(hasSearch ? foldersAsStartMenuItems.value : []),
+    ...(includeFolders ? foldersAsStartMenuItems.value : []),
   ];
 
   if (filterBy === "web" || filterBy === "settings") {
@@ -82,7 +83,13 @@ const _itemsWhereToSearch: SearchableItem[] = $derived.by(() => {
   }
 
   return filtered.toSorted((a, b) => a.display_name.localeCompare(b.display_name));
-});
+}
+
+const _itemsWhereToSearch: SearchableItem[] = $derived.by(() => collectSearchableItems(hasSearch));
+
+// The index always contains the folders, so the first keystroke (hasSearch false -> true) does not
+// change its data and rebuild it (about 250 ms with the system settings index).
+const _itemsForIndex: SearchableItem[] = $derived.by(() => collectSearchableItems(true));
 
 // Rebuilds only when the item list changes, not on every keystroke.
 const _searchIndex = $derived.by(() => {
@@ -97,7 +104,7 @@ const _searchIndex = $derived.by(() => {
     tokenize: "forward",
   });
 
-  for (const item of _itemsWhereToSearch) {
+  for (const item of _itemsForIndex) {
     const id = getItemKey(item);
     itemMap.set(id, item);
 
@@ -195,6 +202,14 @@ const searchedItems = $derived.by((): SearchResult[] => {
 });
 
 export const searchState = {
+  /**
+   * Builds both search indexes. Reading it from an idle callback moves the cost (about 250 ms with the
+   * system settings index) out of the first keystroke.
+   */
+  get warm() {
+    return _searchIndex.itemMap.size + _settingsIndex.itemMap.size;
+  },
+
   get searchQuery() {
     return rawSearch;
   },

@@ -1,0 +1,27 @@
+id: "@shh/glass"
+metadata:
+  displayName: Glass
+  description: Monocrom, glass, Inter. Light si dark.
+  tags:
+    - weg
+    - toolbar
+    - apps-menu
+    - popups
+styles:
+  "@seelen/fancy-toolbar": !include styles/toolbar.scss
+  "@seelen/weg": !include styles/dock.scss
+  "@seelen/apps-menu": !include styles/apps-menu.scss
+  "@seelen/weg-preview": !include styles/preview.scss
+  "@seelen/calendar-popup": !include styles/panels.scss
+  "@seelen/quick-settings": !include styles/panels.scss
+  "@seelen/network-popup": !include styles/panels.scss
+  "@seelen/bluetooth-popup": !include styles/panels.scss
+  "@seelen/media-popup": !include styles/panels.scss
+  "@seelen/notifications": !include styles/panels.scss
+  "@seelen/user-menu": !include styles/panels.scss
+  "@seelen/system-tray": !include styles/panels.scss
+  "@seelen/keyboard-selector": !include styles/panels.scss
+  "@seelen/context-menu": !include styles/panels.scss
+  "@seelen/tooltip": !include styles/panels.scss
+  "@seelen/power-menu": !include styles/panels.scss
+sharedStyles: !include styles/shared.scss

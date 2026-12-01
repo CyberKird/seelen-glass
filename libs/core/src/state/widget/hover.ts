@@ -3,7 +3,7 @@ import { SeelenEvent, subscribe, type UnSubscriber } from "../../handlers/mod.ts
 import { debounce, type DebouncedFunction } from "../../utils/async.ts";
 
 /** A hover popup hides after the cursor stays out of it (and its anchor) this long. */
-const HOVER_OUT_GRACE_MS = 150;
+const HOVER_OUT_GRACE_MS = 70;
 
 /**
  * Dismissal of a popup opened by a `Hover` trigger: hides it once the cursor leaves the popup,

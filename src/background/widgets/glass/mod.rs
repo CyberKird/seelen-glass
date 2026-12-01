@@ -33,12 +33,13 @@ use windows::{
             CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows,
             GW_HWNDNEXT, GWL_EXSTYLE, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
             GetWindowRect, GetWindowThreadProcessId, HWND_NOTOPMOST, IsIconic, IsWindow,
-            IsWindowVisible, LWA_ALPHA, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx,
-            PM_REMOVE, PeekMessageW, PostThreadMessageW, QS_ALLINPUT, RegisterClassExW, SW_HIDE,
-            SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
-            SetLayeredWindowAttributes, SetWindowPos, ShowWindow, TranslateMessage, WM_APP,
-            WM_QUIT, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-            WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+            IsWindowVisible, IsZoomed, LWA_ALPHA, MSG, MWMO_INPUTAVAILABLE,
+            MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostThreadMessageW, QS_ALLINPUT,
+            RegisterClassExW, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
+            SWP_NOSIZE, SetLayeredWindowAttributes, SetWindowPos, ShowWindow, TranslateMessage,
+            WM_APP, WM_QUIT, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+            WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+            WS_POPUP,
         },
     },
     core::{BOOL, w},
@@ -145,6 +146,9 @@ struct Engine {
     shader_stamp: Option<std::time::SystemTime>,
     /// some surface is replaying a motion: pace the loop on the compositor
     animating: bool,
+    /// how far ahead of the message clock slides are replayed, to hide the
+    /// latency between the webview's frame and the plate's (liquid-glass.ini)
+    lead: Duration,
 }
 
 fn rect_eq(a: &RECT, b: &RECT) -> bool {
@@ -191,6 +195,11 @@ fn is_fullscreen_foreground(own_pid: u32, near: HWND) -> bool {
         if GetWindowRect(fg, &mut rect).is_err() {
             return false;
         }
+        // a maximized window overhangs the monitor by its invisible frame: that is
+        // not fullscreen, the shell bars are still on screen above it
+        if IsZoomed(fg).as_bool() {
+            return false;
+        }
         let m = info.rcMonitor;
         rect.left <= m.left && rect.top <= m.top && rect.right >= m.right && rect.bottom >= m.bottom
     }
@@ -221,6 +230,7 @@ impl Engine {
             started: Instant::now(),
             shader_stamp: shader_stamp(),
             animating: false,
+            lead: read_lead(),
         })
     }
 
@@ -355,6 +365,8 @@ impl Engine {
             return;
         }
         self.excluded_at = Some(now);
+
+        self.lead = read_lead();
 
         // the shader override is checked on the same slow cadence
         let stamp = shader_stamp();
@@ -500,7 +512,7 @@ impl Engine {
             1.0
         };
         let (offset, moving) = match &surface.layer.motion {
-            Some(motion) => motion_offset(motion, now.duration_since(surface.layer_at)),
+            Some(motion) => motion_offset(motion, now.duration_since(surface.layer_at) + self.lead),
             None => ([0.0, 0.0], false),
         };
         let shapes: Vec<(GlassShape, [f32; 4])> = surface
@@ -759,6 +771,21 @@ mod tests {
         assert_eq!(cubic_bezier(ease_in_out, 0.0), 0.0);
         assert_eq!(cubic_bezier(ease_in_out, 1.0), 1.0);
     }
+}
+
+/// `lead_ms = N` in %APPDATA%/com.seelen.seelen-ui/liquid-glass.ini (default 8).
+fn read_lead() -> Duration {
+    let ms = gpu::override_path()
+        .and_then(|path| std::fs::read_to_string(path.with_file_name("liquid-glass.ini")).ok())
+        .and_then(|text| {
+            text.lines().find_map(|line| {
+                let (key, value) = line.split_once('=')?;
+                (key.trim() == "lead_ms").then(|| value.trim().parse::<f32>().ok())?
+            })
+        })
+        .unwrap_or(8.0)
+        .clamp(0.0, 60.0);
+    Duration::from_secs_f32(ms / 1000.0)
 }
 
 fn shader_stamp() -> Option<std::time::SystemTime> {

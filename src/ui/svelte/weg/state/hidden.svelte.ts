@@ -1,11 +1,43 @@
 import { HideMode, WegAttentionReveal, WindowAttention } from "@seelen-ui/lib/types";
-import { virtualDesktops } from "./getters.svelte.ts";
+import { mousePos, virtualDesktops } from "./getters.svelte.ts";
 import { settingsState } from "./settings.svelte.ts";
 import { systemState } from "./system.svelte.ts";
 import { windowsState } from "./windows.svelte.ts";
 import { isThisWebviewFocused, isTouchPrimary } from "libs/ui/svelte/utils";
 
 const isSwitchingWorkspace = $derived(virtualDesktops.value.switching);
+
+/** px around the dock hitbox where the cursor still counts as "on its way to the dock" */
+const NEAR_DOCK_MARGIN = 72;
+
+/**
+ * Cursor position against the dock, from the global cursor (physical px). The webview's own
+ * `:hover` is not reliable for this: Chromium does not recompute it for a cursor that stopped while
+ * the dock was still sliding in, so the dock used to retract under a resting pointer.
+ */
+const _cursorVsDock = $derived.by(() => {
+  const { hitboxRect: r, webviewRect: w } = settingsState.widgetRect;
+  const { x, y } = mousePos.value;
+  const near = NEAR_DOCK_MARGIN;
+  const nearBox = x >= r.left - near && x <= r.right + near && y >= r.top - near && y <= r.bottom + near;
+
+  // the pill itself: its horizontal extent comes from the real layout (vertical position does not
+  // depend on the slide, the hitbox strip is where it sits)
+  const pill = globalThis.document?.querySelector(".taskbar")?.getBoundingClientRect();
+  const scale = globalThis.devicePixelRatio || 1;
+  let onPill = false;
+  if (pill) {
+    const left = w.left + pill.left * scale - 6;
+    const right = w.left + pill.right * scale + 6;
+    onPill = x >= left && x <= right && y >= r.top - 6 && y <= r.bottom + 2;
+  }
+  return { near: nearBox, onPill };
+});
+const _mouseNearDock = $derived(_cursorVsDock.near);
+const _mouseOnDock = $derived(_cursorVsDock.onPill);
+
+/** the cursor has been on the dock since it last hid: leaving it hides at once */
+let _enteredDock = $state(false);
 
 /** a window shown on this dock asks for attention and the user wants to see it */
 const isRevealedByAttention = $derived.by(() => {
@@ -74,6 +106,12 @@ $effect.root(() => {
         break;
     }
 
+    // resting on the pill keeps it up even when the webview did not get `:hover`
+    if (_mouseOnDock) {
+      hidden = false;
+      flush = true;
+    }
+
     if (_isDraggingItem) {
       hidden = false;
       flush = true;
@@ -84,9 +122,11 @@ $effect.root(() => {
     }
 
     if (hidden) {
+      // grace only while still approaching; after being on the dock, leaving hides at once
+      const grace = _mouseNearDock && !_enteredDock ? delayToHide : 0;
       timeout = setTimeout(() => {
         _hiddenByAutohide = true;
-      }, delayToHide);
+      }, grace);
     } else {
       if (flush) {
         _hiddenByAutohide = false;
@@ -103,5 +143,15 @@ $effect.root(() => {
         timeout = null;
       }
     };
+  });
+});
+
+$effect.root(() => {
+  $effect(() => {
+    if (_mouseOnDock) {
+      _enteredDock = true;
+    } else if (_hiddenByAutohide) {
+      _enteredDock = false;
+    }
   });
 });
