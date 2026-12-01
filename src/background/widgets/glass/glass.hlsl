@@ -23,6 +23,9 @@ cbuffer Frame : register(b0)
     float4 geo[MAX_SHAPES];     // radius, bevel, refraction, dispersion
     float4 look[MAX_SHAPES];    // frost, light, light angle (rad), opacity
     float4 tints[MAX_SHAPES];   // straight rgba
+    // fusion with the glass of another widget: smooth union radius px (0 = alone),
+    // clip line y in surface px, side kept (1 below, -1 above, 0 none), 1 = ghost
+    float4 fuse[MAX_SHAPES];
 };
 
 Texture2D sharpTex : register(t0);
@@ -91,6 +94,51 @@ float sdRoundRect(float2 p, float2 center, float2 halfSize, float r)
 {
     float2 q = abs(p - center) - (halfSize - r);
     return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+// a shape as it takes part in a fusion: a panel hanging from the toolbar keeps
+// only the side of the toolbar edge it hangs on, so it pours out of it
+float clippedSD(int s, float2 p)
+{
+    float4 rc = rects[s];
+    float2 halfSize = rc.zw * 0.5;
+    float d = sdRoundRect(p, rc.xy + halfSize, halfSize, min(geo[s].x, min(halfSize.x, halfSize.y)));
+    float side = fuse[s].z;
+    return side != 0.0 ? max(d, (fuse[s].y - p.y) * side) : d;
+}
+
+// Distance to the outline of shape s melted (polynomial smooth union) with the
+// ghosts: shapes of other widgets it touches, drawn by their own plates. Both
+// plates evaluate the same field in screen space, so the joint is seamless.
+// The material blends with the same weight, so it flows from one into the other.
+float fusedSD(int s, float2 p, out float4 g, out float4 lk, out float4 tn)
+{
+    float d = clippedSD(s, p);
+    g = geo[s];
+    lk = look[s];
+    tn = tints[s];
+    float k = fuse[s].x;
+    if (k <= 0.0)
+        return d;
+    [loop]
+    for (int j = 0; j < (int)shapeCount; j++)
+    {
+        if (fuse[j].w < 0.5)
+            continue;
+        float dj = clippedSD(j, p);
+        float h = saturate(0.5 + 0.5 * (d - dj) / k);
+        d = lerp(d, dj, h) - k * h * (1.0 - h);
+        g = lerp(g, geo[j], h);
+        lk = lerp(lk, look[j], h);
+        tn = lerp(tn, tints[j], h);
+    }
+    return d;
+}
+
+float fusedD(int s, float2 p)
+{
+    float4 g, lk, tn;
+    return fusedSD(s, p, g, lk, tn);
 }
 
 float luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
@@ -168,14 +216,18 @@ float4 ps_glass(VSOut i) : SV_Target
     [loop]
     for (int s = 0; s < (int)shapeCount; s++)
     {
+        if (fuse[s].w > 0.5)
+            continue; // a ghost: drawn by its own plate
         float4 rc = rects[s];
         float2 halfSize = rc.zw * 0.5;
         float2 center = rc.xy + halfSize;
         float radius = min(geo[s].x, min(halfSize.x, halfSize.y));
-        float opacity = look[s].w;
         float2 screenPx = windowOrigin + p;
 
-        float d = sdRoundRect(p, center, halfSize, radius);
+        float4 mGeo, mLook, mTint;
+        float d = fusedSD(s, p, mGeo, mLook, mTint);
+        float opacity = mLook.w;
+        bool fused = fuse[s].x > 0.0;
         float minSide = min(rc.z, rc.w);
 
         // how bright the scene right behind is (blurred), drives the adaptive parts
@@ -208,19 +260,24 @@ float4 ps_glass(VSOut i) : SV_Target
             continue;
         }
 
-        float bezel = max(geo[s].y, 2.0);                         // px
-        float bezelEff = min(bezel, min(halfSize.x, halfSize.y)); // cannot exceed half the thickness of the shape
-        float refraction = geo[s].z;                              // 1 = slab as thick as the bezel is wide
-        float dispersion = geo[s].w;
-        float frost = look[s].x;
-        float light = look[s].y;
-        float lightAngle = look[s].z;
+        float bezel = max(mGeo.y, 2.0);                           // px
+        // cannot exceed half the thickness of the shape (a melted body is as thick as its parts)
+        float bezelEff = fused ? bezel : min(bezel, min(halfSize.x, halfSize.y));
+        float refraction = mGeo.z;                                // 1 = slab as thick as the bezel is wide
+        float dispersion = mGeo.w;
+        float frost = mLook.x;
+        float light = mLook.y;
+        float lightAngle = mLook.z;
 
         // outward normal from the distance field
         float2 e = float2(0.75, 0.0);
-        float2 n = float2(
-            sdRoundRect(p + e.xy, center, halfSize, radius) - sdRoundRect(p - e.xy, center, halfSize, radius),
-            sdRoundRect(p + e.yx, center, halfSize, radius) - sdRoundRect(p - e.yx, center, halfSize, radius));
+        float2 n;
+        if (fused)
+            n = float2(fusedD(s, p + e.xy) - fusedD(s, p - e.xy), fusedD(s, p + e.yx) - fusedD(s, p - e.yx));
+        else
+            n = float2(
+                sdRoundRect(p + e.xy, center, halfSize, radius) - sdRoundRect(p - e.xy, center, halfSize, radius),
+                sdRoundRect(p + e.yx, center, halfSize, radius) - sdRoundRect(p - e.yx, center, halfSize, radius));
         n = normalize(n + 1e-6);
 
         float inside = max(-d, 0.0);
@@ -239,8 +296,12 @@ float4 ps_glass(VSOut i) : SV_Target
         float shift = thickness * hx * tan(t1 - t2) * (1.0 - smoothstep(0.80, 1.0, x));
 
         // the bent rim also scatters a little (a lens edge is never razor sharp);
-        // the flat top keeps only the base frost, so the middle stays clear
-        float f = saturate(frost + 0.45 * rim * rim);
+        // the flat top keeps only the base frost, so the middle stays clear.
+        // Frost above 0.3 (dense panels) is held to the flat top: the bezel keeps
+        // the light frost of the dock, so the lens at the rim reads the same.
+        // At frost <= 0.3 (dock, bar) this is exactly frost + 0.45 * rim^2.
+        float frostRim = min(frost, 0.3);
+        float f = saturate(lerp(frostRim, frost, smoothstep(0.55, 1.0, x)) + 0.45 * rim * rim);
         float2 dir = -n * shift;
         float disp = dispersion * rim * rim;                      // colour split only where the bend is strong
         float3 col;
@@ -255,7 +316,7 @@ float4 ps_glass(VSOut i) : SV_Target
         // density: the base tint, plus more of it where the scene fights the ink
         // colour (a light tint means dark ink: thicken over dark scenes, and the
         // other way round). The glass stays clear where it does not need help.
-        float4 tint = tints[s];
+        float4 tint = mTint;
         float mismatch = saturate(abs(bgL - luma(tint.rgb)) * 1.25 - 0.15);
         float density = saturate(tint.a + min(0.55, tint.a * 3.0) * mismatch * mismatch);
         col = lerp(col, tint.rgb, density);

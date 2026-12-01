@@ -80,7 +80,16 @@ export function startLiquidGlass(selector: string): void {
     "ease-out": [0, 0, 0.58, 1],
     "ease-in-out": [0.42, 0, 0.58, 1],
   };
-  const easing = (value: string): [number, number, number, number] => {
+  /**
+   * A spring is written in CSS as `linear(...)` (sampled) and declared on the same element as
+   * `--liquid-glass-spring: <omega> <zeta>`: the engine evaluates the same spring, marked by a
+   * negative first value (never valid for a cubic-bezier, whose x1 is in 0..1).
+   */
+  const easing = (value: string, style?: CSSStyleDeclaration): [number, number, number, number] => {
+    if (value.trim().startsWith("linear(") && style) {
+      const [omega = NaN, zeta = NaN] = style.getPropertyValue("--liquid-glass-spring").trim().split(/\s+/).map(Number);
+      if (omega > 0 && zeta > 0) return [-1, omega, zeta, 0];
+    }
     const bezier = value.match(/cubic-bezier\(([^)]*)\)/);
     if (bezier) {
       const [a = 0, b = 0, c = 1, d = 1] = bezier[1]!.split(",").map(Number);
@@ -113,11 +122,24 @@ export function startLiquidGlass(selector: string): void {
         // keyframes of a transition come in device pixels while layout and
         // computed styles are in CSS pixels: bring them to CSS pixels
         const scale = 1 / (globalThis.devicePixelRatio || 1);
-        const css = (value: [number, number]): [number, number] => [value[0] * scale, value[1] * scale];
+        // a translate() given in % of the element (e.g. a panel sliding by its own height) is
+        // kept as written: resolve it against the element's size, which is in CSS pixels
+        const css = (transform: string): [number, number] => {
+          const percent = transform.match(/translate([XY]?)\(\s*(-?[\d.]+)%\s*(?:,\s*(-?[\d.]+)%)?/);
+          if (percent) {
+            const box = node as HTMLElement;
+            const [axis, a = "0", b = "0"] = [percent[1], percent[2], percent[3]];
+            if (axis === "Y") return [0, (parseFloat(a) / 100) * box.offsetHeight];
+            if (axis === "X") return [(parseFloat(a) / 100) * box.offsetWidth, 0];
+            return [(parseFloat(a) / 100) * box.offsetWidth, (parseFloat(b) / 100) * box.offsetHeight];
+          }
+          const value = translation(transform);
+          return [value[0] * scale, value[1] * scale];
+        };
         return {
           motion: {
-            from: css(translation(frames[0]!.transform as string)),
-            to: css(translation(frames[frames.length - 1]!.transform as string)),
+            from: css(frames[0]!.transform as string),
+            to: css(frames[frames.length - 1]!.transform as string),
             durationMs: duration,
             // progress at the moment this is sent, not at the start of the frame
             progress: Math.min(
@@ -125,7 +147,7 @@ export function startLiquidGlass(selector: string): void {
               (timing.progress ?? 0) +
                 (performance.now() - Number(document.timeline.currentTime ?? performance.now())) / duration,
             ),
-            easing: easing(effect.getTiming().easing ?? "ease"),
+            easing: easing(effect.getTiming().easing ?? "ease", getComputedStyle(node)),
           },
           current: translation(getComputedStyle(node).transform),
         };
@@ -255,6 +277,12 @@ export function startLiquidGlass(selector: string): void {
     attributes: true,
     attributeFilter: ["class", "style", "data-hidden", "data-widget-hidden", "hidden"],
   });
+
+  // Light/dark: the tint comes from light-dark() and theme variables, which change without any
+  // resize or class change on the glass element. Follow the system scheme and any attribute a
+  // theme or the shell sets on the root (data-theme, color-scheme in style, ...).
+  globalThis.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", schedule);
+  new MutationObserver(schedule).observe(document.documentElement, { attributes: true });
 
   globalThis.addEventListener("resize", schedule);
   observeTargets();

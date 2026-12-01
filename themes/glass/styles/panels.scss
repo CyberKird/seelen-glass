@@ -29,13 +29,19 @@
   font-size: 13px;
   line-height: 1.35;
 
+  // same material as the dock (refraction 1.5, bevel 15, light 0.9 at -35 deg):
+  // a visible lens at the rim and the same specular line. Panels carry dense
+  // text, so the flat top is frosted (the shader keeps the bezel at the dock's
+  // light frost, so the rim still bends a sharp scene) and the tint is a bit
+  // stronger; density is added only where the scene fights the ink, so over a
+  // calm scene the panel stays glass instead of a white sheet.
   --liquid-glass: on;
-  --liquid-glass-refraction: 0.55;
-  --liquid-glass-bevel: 14;
-  --liquid-glass-dispersion: 0.04;
+  --liquid-glass-refraction: 1.3;
+  --liquid-glass-bevel: 16;
+  --liquid-glass-dispersion: 0.06;
   --liquid-glass-frost: 1;
-  --liquid-glass-tint: light-dark(rgb(246 246 248 / 0.64), rgb(26 26 30 / 0.62));
-  --liquid-glass-light: 0.6;
+  --liquid-glass-tint: light-dark(rgb(250 250 252 / 0.3), rgb(20 20 23 / 0.44));
+  --liquid-glass-light: 0.9;
   --liquid-glass-light-angle: -35;
 
   .svg-icon {
@@ -63,6 +69,13 @@
   background-color: transparent;
   border-color: transparent;
   box-shadow: none;
+}
+
+// a popover with nothing in it (the context menu between two uses is an empty
+// div of min-width x padding) must never show as a bare glass pill
+.slu-std-popover:not(:has(*)) {
+  --liquid-glass: off;
+  visibility: hidden;
 }
 
 // ------------------------------------------------------------------ controls
@@ -136,9 +149,17 @@
       width: 22px;
       height: 22px;
       border-radius: 50%;
-      background: var(--panel-on-ink);
-      border: 3px solid var(--panel-on);
-      box-shadow: -100vw 0 0 calc(100vw - 11px) var(--panel-on);
+      // the dock's pearl, at knob size: lit top, warm white, soft shade under it
+      background: radial-gradient(circle at 50% 30%, #ffffff 0 34%, #ebe8e1 62%, #c9c4ba 100%);
+      border: 2.5px solid var(--panel-on);
+      box-shadow:
+        -100vw 0 0 calc(100vw - 11px) var(--panel-on),
+        0 1px 3px rgb(0 0 0 / 0.3);
+
+      // dark: the fill is white ink, a white pearl would vanish on it
+      @media (prefers-color-scheme: dark) {
+        background: var(--panel-on-ink);
+      }
     }
   }
 
@@ -196,10 +217,9 @@
 
 // ------------------------------------------------------------------ tooltip
 .slu-std-popover.tooltip {
-  --liquid-glass-bevel: 6;
-  --liquid-glass-refraction: 0.3;
-  --liquid-glass-frost: 0.9;
-  --liquid-glass-tint: light-dark(rgb(248 248 250 / 0.62), rgb(26 26 30 / 0.6));
+  --liquid-glass-bevel: 8;
+  --liquid-glass-refraction: 1.2;
+  --liquid-glass-tint: light-dark(rgb(250 250 252 / 0.36), rgb(20 20 23 / 0.48));
   padding: 4px 9px;
   border-radius: 9px;
   font-size: 12px;
@@ -208,7 +228,7 @@
 
 // ------------------------------------------------------------------ context menu
 .slu-std-popover.context-menu {
-  --liquid-glass-bevel: 10;
+  --liquid-glass-bevel: 12;
   padding: 5px;
   gap: 1px;
   border-radius: 14px;
@@ -274,7 +294,7 @@
   .calendar-weekdays .calendar-weekday {
     font-size: 11px;
     font-weight: 600;
-    color: var(--panel-ink-3);
+    color: var(--panel-ink-2);
     padding: 4px 0;
   }
 
@@ -882,5 +902,52 @@
       background-color: var(--panel-danger);
       box-shadow: 0 0 0 2px var(--panel-fallback);
     }
+  }
+}
+
+// ------------------------------------------------------------------ poured from the top bar
+// A panel opened from the top bar ("Start" = it hangs below its anchor) rests
+// right on the bar's bottom edge. The glass engine melts glass that touches
+// glass into one body, so the panel is an extension of the bar: it pours out
+// of the bar edge on a spring (the window starts at the bar edge and hides what
+// is still inside it), swings a little past its place (the neck between bar
+// and panel stretches like a drop, then snaps back) and tucks back into the
+// bar on close. The engine replays the same spring natively, so glass and
+// content move in the same frames; the content fades in a beat after the
+// shape. Tooltips keep their gap, so they stay separate.
+:root[data-popup-align-y="Start"]:has(.slu-std-popover:not(.tooltip)) {
+  // the whole window must not fade: the glass would have to chase the opacity
+  opacity: 1 !important;
+  transition: none !important;
+
+  .slu-std-popover:not(.tooltip) {
+    margin-top: 0 !important;
+    // room under the panel for the overshoot of the spring (the window ends there)
+    margin-bottom: 30px !important;
+    transform: translateY(0);
+    --liquid-glass-spring: var(--glass-spring-pour-k);
+    transition: transform var(--glass-spring-pour-ms) var(--glass-spring-pour) !important;
+
+    > * {
+      opacity: 1;
+      transition: opacity 150ms ease-out 30ms !important;
+    }
+  }
+
+  &[data-widget-hidden] .slu-std-popover:not(.tooltip) {
+    transform: translateY(-100%);
+    --liquid-glass-spring: var(--glass-spring-tuck-k);
+    transition: transform var(--glass-spring-tuck-ms) var(--glass-spring-tuck) !important;
+
+    // the content goes back into the bar with the glass, fading only at the end
+    > * {
+      opacity: 0;
+      transition: opacity var(--glass-spring-tuck-ms) cubic-bezier(0.7, 0, 1, 1) !important;
+    }
+  }
+
+  // switching the side while hidden must not animate the closed state
+  &[data-popup-instant] * {
+    transition: none !important;
   }
 }

@@ -196,3 +196,50 @@ body #root:has(.apps-menu[data-fullscreen="false"]) {
   border-radius: 0;
   box-shadow: none;
 }
+
+// ------------------------------------------------------------------ motion
+// The drawer's sheet is the window's acrylic (drawn by the OS, it cannot move
+// with CSS), so the content does the moving: it rises into place on the sheet
+// spring when the drawer opens, sinks quickly when it closes, and each view
+// (pinned / all apps / a folder) settles in on the same spring when switched.
+.apps-menu {
+  transition:
+    translate var(--glass-spring-sheet-ms) var(--glass-spring-sheet),
+    scale var(--glass-spring-sheet-ms) var(--glass-spring-sheet);
+}
+
+:root[data-widget-hidden] .apps-menu {
+  translate: 0 16px;
+  scale: 0.97;
+  transition:
+    translate 140ms cubic-bezier(0.4, 0, 1, 1),
+    scale 140ms cubic-bezier(0.4, 0, 1, 1);
+}
+
+// no opacity here: the window already fades in, two fades would leave the
+// sheet empty for a few frames
+@keyframes glass-view-in {
+  from {
+    translate: 0 10px;
+  }
+}
+
+.pinned-view,
+.all-apps-view,
+.folder-modal[open] {
+  animation: glass-view-in var(--glass-spring-sheet-ms) var(--glass-spring-sheet) both;
+}
+
+.app,
+.folder {
+  transition:
+    background-color 120ms ease,
+    scale var(--glass-spring-bead-ms) var(--glass-spring-bead);
+
+  &:active {
+    scale: 0.95;
+    transition:
+      background-color 60ms ease,
+      scale 90ms cubic-bezier(0.3, 0, 0.6, 1);
+  }
+}

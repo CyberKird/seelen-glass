@@ -6,5 +6,5 @@ metadata:
 instances: Single
 loader: Internal
 preset: Overlay
-lazy: false
+lazy: true
 hidden: true

@@ -15,3 +15,18 @@ mount(App, {
 });
 
 startLiquidGlass(".ft-bar");
+
+// Where the pointer is over a clickable item (0..1 across it), for the theme's hover lens that
+// leans toward the pointer. One listener, it only runs while the pointer is over the bar.
+let pointerFrame = 0;
+document.addEventListener("pointermove", (event) => {
+  if (pointerFrame) return;
+  pointerFrame = requestAnimationFrame(() => {
+    pointerFrame = 0;
+    const item = (event.target as Element | null)?.closest?.(".ft-bar-item-clickable") as HTMLElement | null;
+    if (!item) return;
+    const rect = item.getBoundingClientRect();
+    const x = Math.min(1, Math.max(0, (event.clientX - rect.left) / Math.max(1, rect.width)));
+    item.style.setProperty("--pointer-x", x.toFixed(3));
+  });
+});

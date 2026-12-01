@@ -65,6 +65,10 @@ pub struct FrameConstants {
     pub geo: [[f32; 4]; MAX_SHAPES],
     pub look: [[f32; 4]; MAX_SHAPES],
     pub tints: [[f32; 4]; MAX_SHAPES],
+    /// fusion with the glass of another widget: smooth union radius (px, 0 =
+    /// alone), clip line y (surface px), side of the line kept (1 below, -1
+    /// above, 0 none), 1 = ghost (melts into the others, is not drawn itself)
+    pub fuse: [[f32; 4]; MAX_SHAPES],
 }
 
 #[repr(C)]

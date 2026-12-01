@@ -11,12 +11,12 @@
 
 .weg-item-preview-container {
   --liquid-glass: on;
-  --liquid-glass-refraction: 0.55;
-  --liquid-glass-bevel: 14;
-  --liquid-glass-dispersion: 0.04;
+  --liquid-glass-refraction: 1.3;
+  --liquid-glass-bevel: 16;
+  --liquid-glass-dispersion: 0.06;
   --liquid-glass-frost: 1;
-  --liquid-glass-tint: light-dark(rgb(246 246 248 / 0.64), rgb(26 26 30 / 0.62));
-  --liquid-glass-light: 0.6;
+  --liquid-glass-tint: light-dark(rgb(250 250 252 / 0.3), rgb(20 20 23 / 0.44));
+  --liquid-glass-light: 0.9;
   --liquid-glass-light-angle: -35;
 
   padding: 8px;

@@ -106,8 +106,10 @@ $effect.root(() => {
         break;
     }
 
-    // resting on the pill keeps it up even when the webview did not get `:hover`
-    if (_mouseOnDock) {
+    // Resting on the pill keeps it up even when the webview did not get `:hover`. Only while it is
+    // already shown: with the dock hidden, the bottom strip belongs to the app underneath (call
+    // controls, status bars) and only the screen edge may reveal the dock.
+    if (_mouseOnDock && !_hiddenByAutohide) {
       hidden = false;
       flush = true;
     }

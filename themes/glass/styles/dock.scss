@@ -179,10 +179,68 @@ body,
 // hidden state (accelerates away, shorter). The native glass replays the same
 // curve, so the plate stays under the pill. Themes live in a CSS layer, the
 // structural rule does not: !important is what lets these win.
+// Both are springs from shared.scss (rise: a soft landing with a hint of
+// overshoot; sink: quick, no bounce), declared to the glass engine as well.
 #root {
-  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+  --liquid-glass-spring: var(--glass-spring-rise-k);
+  transition: transform var(--glass-spring-rise-ms) var(--glass-spring-rise) !important;
 }
 
 #root:not(:hover):has(.taskbar.hidden) {
-  transition: transform 150ms cubic-bezier(0.4, 0, 1, 1) !important;
+  --liquid-glass-spring: var(--glass-spring-sink-k);
+  transition: transform var(--glass-spring-sink-ms) var(--glass-spring-sink) !important;
+}
+
+// ------------------------------------------------------------------ liquid hover
+// Hover and press are a small lens that swells under the icon on a spring and
+// squashes on press; the icon itself never moves (a moving target makes the
+// hover flicker at its edges). The open-app bead grows into the focused pill
+// on the same spring.
+.weg-item {
+  isolation: isolate;
+
+  &::before {
+    content: "";
+    position: absolute;
+    inset: 1px;
+    z-index: -1;
+    border-radius: inherit;
+    background-color: var(--dock-hover-fill);
+    box-shadow: inset 0 0 0 1px light-dark(rgb(255 255 255 / 0.55), rgb(255 255 255 / 0.22)),
+      inset 0 -1px 3px light-dark(rgb(0 0 0 / 0.08), rgb(0 0 0 / 0.25));
+    opacity: 0;
+    scale: 0.82;
+    transition:
+      scale var(--glass-spring-bead-ms) var(--glass-spring-bead),
+      opacity 120ms ease-out,
+      background-color 100ms ease;
+    pointer-events: none;
+  }
+
+  &:hover,
+  &:active {
+    background-color: transparent;
+    box-shadow: none;
+  }
+
+  &:hover::before {
+    opacity: 1;
+    scale: 1;
+  }
+
+  &:active::before {
+    opacity: 1;
+    scale: 0.93;
+    background-color: var(--dock-press-fill);
+    transition:
+      scale 90ms cubic-bezier(0.3, 0, 0.6, 1),
+      opacity 60ms ease-out,
+      background-color 60ms ease;
+  }
+}
+
+.weg-item-overlay .weg-item-open-sign {
+  transition-property: width, height, opacity, background-color, border-radius, box-shadow;
+  transition-duration: var(--glass-spring-bead-ms);
+  transition-timing-function: var(--glass-spring-bead);
 }

@@ -121,6 +121,18 @@ export class Widget extends WidgetBasics {
         return;
       }
 
+      // Tells the theme which way the popup opens from its anchor (e.g. "Start" = it hangs below a
+      // top bar), so it can animate out of it. Changed while hidden without transitions, or the
+      // closed state itself would animate and the next opening would start halfway.
+      const root = globalThis.document.documentElement;
+      const side = alignY ?? "";
+      if (root.dataset.popupAlignY !== side) {
+        root.toggleAttribute("data-popup-instant", true);
+        root.dataset.popupAlignY = side;
+        void root.offsetHeight;
+        root.toggleAttribute("data-popup-instant", false);
+      }
+
       if (desiredPosition) {
         await this.adjustAndSetPosition(desiredPosition.x, desiredPosition.y, alignX, alignY);
       }
@@ -315,7 +327,9 @@ export class Widget extends WidgetBasics {
     }
     this.runtimeState.ready = true;
 
-    const { show = !this.def.lazy } = options;
+    // A popup is only ever shown by a trigger, so one that is created in advance (not lazy, to open
+    // fast) must start hidden instead of covering the screen at startup.
+    const { show = !this.def.lazy && this.def.preset !== WidgetPreset.Popup } = options;
 
     const alreadyVisible = await this.window.isVisible();
     this._visible = alreadyVisible;

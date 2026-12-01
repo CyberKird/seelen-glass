@@ -54,7 +54,9 @@
   function onClick() {
     cancelHover();
     if (windows.length > 1) {
-      triggerPreviewWidget(itemEl!, windows);
+      // opened like a hover preview, so it also closes when the cursor leaves it and its anchor
+      // (a click-opened one used to stay until the user clicked somewhere else)
+      triggerPreviewWidget(itemEl!, windows, true).catch(console.error);
       return;
     }
 
