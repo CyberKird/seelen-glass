@@ -27,9 +27,9 @@ use std::{
 use seelen_core::state::{GlassLayer, GlassMotion, GlassShape};
 use windows::{
     Win32::{
-        Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM},
+        Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::Gdi::{
-            GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+            GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
         },
         System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentProcessId},
         UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook},
@@ -38,14 +38,15 @@ use windows::{
             EVENT_OBJECT_HIDE, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND,
             EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND,
             EVENT_SYSTEM_MOVESIZESTART, EnumWindows, GA_ROOT, GW_HWNDNEXT, GWL_EXSTYLE,
-            GetAncestor, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
-            HWND_NOTOPMOST, IsIconic, IsWindow, IsWindowVisible, LWA_ALPHA, MSG,
-            MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, OBJID_WINDOW, PM_REMOVE,
-            PeekMessageW, PostThreadMessageW, QS_ALLINPUT, RegisterClassExW, SW_HIDE, SW_SHOWNA,
-            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SetLayeredWindowAttributes,
-            SetWindowPos, ShowWindow, TranslateMessage, WINEVENT_OUTOFCONTEXT, WM_APP, WM_QUIT,
-            WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-            WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+            GetAncestor, GetCursorPos, GetWindow, GetWindowLongPtrW, GetWindowRect,
+            GetWindowThreadProcessId, HWND_NOTOPMOST, IsIconic, IsWindow, IsWindowVisible,
+            LWA_ALPHA, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, OBJID_WINDOW,
+            PM_REMOVE, PeekMessageW, PostThreadMessageW, QS_ALLINPUT, RegisterClassExW, SW_HIDE,
+            SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+            SetLayeredWindowAttributes, SetWindowPos, ShowWindow, TranslateMessage,
+            WINEVENT_OUTOFCONTEXT, WM_APP, WM_QUIT, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+            WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+            WS_POPUP,
         },
     },
     core::{BOOL, w},
@@ -63,6 +64,12 @@ const SLOW_INTERVAL: Duration = Duration::from_millis(400);
 /// slowest sampling of a backdrop that does not change (`capture_idle_ms` in liquid-glass.ini)
 const IDLE_MAX_MS: f32 = 2000.0;
 const FAST_WINDOW: Duration = Duration::from_secs(1);
+/// sampling of a backdrop that keeps changing after `FAST_WINDOW` (a video, a scroll)
+const MOVING_INTERVAL: Duration = Duration::from_millis(250);
+/// longest a glass skips its reads while the user works on the shell of its monitor
+const BUSY_MAX_WAIT: Duration = Duration::from_millis(1500);
+/// how often a skipped read looks again whether the user is done
+const BUSY_RECHECK: Duration = Duration::from_millis(250);
 const EXCLUSION_REFRESH: Duration = Duration::from_secs(2);
 const WM_GLASS_WAKE: u32 = WM_APP + 0x47;
 /// The glass pass skips every pixel farther than this from the outline (see glass.hlsl).
@@ -125,6 +132,18 @@ unsafe extern "system" fn on_win_event(
             });
         }
         return;
+    }
+    // A popup or menu of the shell taking the focus changes nothing behind any glass (every
+    // window of this process is left out of the captures): only the exclusion list is due.
+    // Treating it like a foreign focus change re-read every glass at 10 Hz right while the
+    // menu was opening, and each magnifier read costs the GPU ~15-20 ms.
+    if event == EVENT_SYSTEM_FOREGROUND {
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if pid == unsafe { GetCurrentProcessId() } {
+            POKES.with_borrow_mut(|pokes| pokes.own = true);
+            return;
+        }
     }
     POKES.with_borrow_mut(|pokes| pokes.all = true);
 }
@@ -251,6 +270,8 @@ struct Surface {
     placeholder: bool,
     /// next sampling interval while the backdrop stays the same (doubles up to the idle max)
     idle_interval: Duration,
+    /// reads in a row whose pixels differed from the one before (0: the backdrop is still)
+    changes: u32,
     /// part of the plate window the swap chain covers (window px); grows while shown
     area: Option<PxRect>,
 }
@@ -280,6 +301,11 @@ struct Engine {
     /// backdrop sampling while it changes and the slowest one while it does not (liquid-glass.ini)
     fast_interval: Duration,
     idle_max: Duration,
+    /// monitors where the pointer is on a glass or a glass is moving this tick: the
+    /// glasses there that already have a backdrop are not read (see `tick_surface`)
+    busy_monitors: Vec<RECT>,
+    /// monitor of a glass replaying a motion this tick: the loop waits for its vblank
+    pace_monitor: Option<HMONITOR>,
 }
 
 fn rect_eq(a: &RECT, b: &RECT) -> bool {
@@ -361,6 +387,8 @@ impl Engine {
             capture_respawned: false,
             fast_interval: Duration::ZERO,
             idle_max: Duration::ZERO,
+            busy_monitors: Vec::new(),
+            pace_monitor: None,
         };
         engine.read_settings();
         Ok(engine)
@@ -424,10 +452,10 @@ impl Engine {
                 self.animating = false;
                 next = self.tick();
                 if self.animating {
-                    // one frame per composition, in step with the webview's own transition
-                    unsafe {
-                        let _ = windows::Win32::Graphics::Dwm::DwmFlush();
-                    }
+                    // one frame per refresh of the monitor the motion is on, in step with the
+                    // webview's own transition (DwmFlush paced every glass at the fastest
+                    // monitor's rate: 165 Hz frames on the 144 Hz screen, a visible judder)
+                    self.gpu.wait_vblank(self.pace_monitor);
                     continue;
                 }
             }
@@ -490,6 +518,7 @@ impl Engine {
                         fusion: Vec::new(),
                         placeholder: false,
                         idle_interval: SLOW_INTERVAL,
+                        changes: 0,
                         area: None,
                     },
                 );
@@ -636,11 +665,15 @@ impl Engine {
         let region_changed = !rect_eq(&result.region, &surface.region);
         let sum = checksum(&frame.pixels);
         if sum == surface.checksum && !region_changed && surface.backdrop.is_some() {
+            surface.changes = 0;
             return Ok(());
         }
-        if sum != surface.checksum {
-            // the scene behind moves: sample fast again for a while
-            surface.last_change = Instant::now();
+        if sum != surface.checksum && !region_changed {
+            // the scene behind moves: sample faster while it keeps moving (intervals in `tick_surface`)
+            if surface.changes == 0 {
+                surface.last_change = Instant::now();
+            }
+            surface.changes += 1;
             surface.idle_interval = SLOW_INTERVAL;
         }
         surface.checksum = sum;
@@ -690,7 +723,7 @@ impl Engine {
         if pokes.all || !pokes.rects.is_empty() {
             for surface in self.surfaces.values_mut().filter(|s| s.shown) {
                 if pokes.all || pokes.rects.iter().any(|r| rects_touch(r, &surface.region)) {
-                    surface.last_change = now;
+                    // read once now; faster sampling only if the reads show it really moves
                     surface.idle_interval = SLOW_INTERVAL;
                     surface.next_capture = surface.next_capture.min(now);
                 }
@@ -713,6 +746,35 @@ impl Engine {
             .filter_map(|(key, surface)| Some((*key, place(surface, now, self.lead)?)))
             .collect();
         let fusions = fuse(&placed, self.fuse_px);
+
+        // The user is working on the shell of a monitor (the pointer rests on a glass, or a
+        // glass there moves): reading the backdrop now would put a ~15-20 ms magnifier pass
+        // on the GPU right while the webview animates the hover, the menu or the slide, and
+        // what is behind a glass does not change because the pointer is on it.
+        self.busy_monitors.clear();
+        self.pace_monitor = None;
+        let mut cursor = POINT::default();
+        let cursor = unsafe { GetCursorPos(&mut cursor) }
+            .is_ok()
+            .then_some(cursor);
+        for (key, surface) in &self.surfaces {
+            let Some(at) = placed.get(key) else { continue };
+            let hovered = surface.shown
+                && cursor.is_some_and(|c| {
+                    let (x, y) = (c.x as f32, c.y as f32);
+                    at.shapes.iter().any(|(_, r)| {
+                        x >= r[0] - 24.0
+                            && x < r[0] + r[2] + 24.0
+                            && y >= r[1] - 24.0
+                            && y < r[1] + r[3] + 24.0
+                    })
+                });
+            if hovered || at.moving {
+                if let Some(monitor) = monitor_rect(surface.webview) {
+                    self.busy_monitors.push(monitor);
+                }
+            }
+        }
 
         let keys: Vec<isize> = self.surfaces.keys().copied().collect();
         for key in keys {
@@ -817,8 +879,7 @@ impl Engine {
         let fused = shapes.iter().any(|(_, _, f)| f.is_some());
         let appearing = !surface.shown;
         if appearing {
-            // what was behind may have changed while hidden: read it right away, then fast
-            surface.last_change = now;
+            // what was behind may have changed while hidden: read it right away
             surface.idle_interval = SLOW_INTERVAL;
             surface.next_capture = surface.next_capture.min(now);
         }
@@ -1055,7 +1116,17 @@ impl Engine {
             surface.capture_pending = false;
             self.capture_stuck = true;
         }
+        // A glass with a real backdrop on a monitor where the user is busy with the shell
+        // waits (up to BUSY_MAX_WAIT since its last read) unless it moved somewhere new.
+        let busy = !surface.placeholder
+            && surface.backdrop.is_some()
+            && !region_changed
+            && !outgrown
+            && now.duration_since(surface.capture_at) < BUSY_MAX_WAIT
+            && monitor_rect(webview)
+                .is_some_and(|m| self.busy_monitors.iter().any(|b| rect_eq(b, &m)));
         let capture_due = !surface.capture_pending
+            && !busy
             && (surface.backdrop.is_none()
                 || outgrown
                 || (!moving && (now >= surface.next_capture || region_changed)));
@@ -1067,15 +1138,24 @@ impl Engine {
             });
             surface.capture_pending = queued;
             surface.capture_at = now;
-            let interval = if now.duration_since(surface.last_change) < FAST_WINDOW {
-                self.fast_interval
-            } else {
+            let interval = match surface.changes {
                 // nothing moves behind: back off, 0.4 s doubling up to the idle max
-                let interval = surface.idle_interval.min(self.idle_max);
-                surface.idle_interval = (interval * 2).min(self.idle_max);
-                interval
+                0 => {
+                    let interval = surface.idle_interval.min(self.idle_max);
+                    surface.idle_interval = (interval * 2).min(self.idle_max);
+                    interval
+                }
+                // one change (a window that opened, a page that loaded): look once more soon
+                1 => self.fast_interval * 2,
+                // it keeps moving (a video, a scroll): fast for a moment, then calmer,
+                // so a playing video behind a glass does not keep the GPU busy at 10 Hz
+                _ if now.duration_since(surface.last_change) < FAST_WINDOW => self.fast_interval,
+                _ => self.fast_interval.max(MOVING_INTERVAL),
             };
             surface.next_capture = now + interval;
+        } else if busy && !moving {
+            // look again once the user is done (or BUSY_MAX_WAIT passed)
+            surface.next_capture = surface.next_capture.max(now + BUSY_RECHECK);
         }
 
         // A glass that appears for the first time (a popup opening) has no backdrop
@@ -1183,6 +1263,10 @@ impl Engine {
 
         if moving {
             self.animating = true;
+            if self.pace_monitor.is_none() {
+                self.pace_monitor =
+                    Some(unsafe { MonitorFromWindow(webview, MONITOR_DEFAULTTONEAREST) });
+            }
             return Ok(Some(now));
         }
         Ok(Some(surface.next_capture))

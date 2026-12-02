@@ -223,12 +223,17 @@ impl Magnifier {
                 );
                 self.size = (width, height);
             }
+            // Setting the source may already render (and call back) once: a second render
+            // forced on top of it doubles the GPU cost of every read, so it only runs when
+            // the first one did not hand over pixels.
+            FRESH.set(false);
             if !MagSetWindowSource(self.control, rect).as_bool() {
                 return None;
             }
-            FRESH.set(false);
-            let _ = InvalidateRect(Some(self.control), None, false);
-            let _ = UpdateWindow(self.control);
+            if !FRESH.get() {
+                let _ = InvalidateRect(Some(self.control), None, false);
+                let _ = UpdateWindow(self.control);
+            }
         }
         if !FRESH.get() {
             return None;

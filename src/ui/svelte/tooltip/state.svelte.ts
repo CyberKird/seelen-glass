@@ -1,22 +1,41 @@
 import { invoke, SeelenCommand, SeelenEvent, subscribe, Widget } from "@seelen-ui/lib";
 import { ZOrder } from "@seelen-ui/lib/types";
+import { tick } from "svelte";
 
 let tooltipText = $state<string | null>(null);
-const showing = $derived(!!tooltipText);
+// shown only once the window has the size and place of the new text
+let placed = $state(false);
+const showing = $derived(!!tooltipText && placed);
+let request = 0;
 
 Widget.self.onTrigger(async ({ desiredPosition, alignX, alignY, customArgs }) => {
+  const ticket = ++request;
   const show = Boolean(customArgs?.show);
-  if (!show) {
-    tooltipText = null;
+  const text = show ? String(customArgs?.text ?? "") || null : null;
+  if (!text) {
+    // the text stays: clearing it shrank the window while it was still fading out
+    placed = false;
     return;
   }
+
+  // Text first, then the window takes its size, then its place: shown the other way round it
+  // appeared at the previous tooltip's size and jumped (three resizes of a visible window
+  // in ~50 ms, each one a swap chain resize in the shared WebView2 GPU process).
+  const wasShowing = showing;
+  if (tooltipText !== text) {
+    if (!wasShowing) placed = false;
+    tooltipText = text;
+    await tick();
+    // measures the new text right away (the ResizeObserver does not run in a hidden window)
+    await (Widget.self as unknown as { executeAutoSize(): Promise<void> }).executeAutoSize();
+  }
+  if (ticket !== request) return;
 
   if (desiredPosition) {
     await Widget.self.adjustAndSetPosition(desiredPosition.x, desiredPosition.y, alignX, alignY);
     invoke(SeelenCommand.SetSelfZOrder, { zOrder: ZOrder.Top });
   }
-
-  tooltipText = String(customArgs?.text ?? "") || null;
+  if (ticket === request) placed = true;
 });
 
 // The widget that triggered the tooltip (dock/toolbar) can lose the mouse
@@ -37,7 +56,7 @@ $effect.root(() => {
       initialized = true;
       return;
     }
-    tooltipText = null;
+    placed = false;
   });
 
   $effect(() => {

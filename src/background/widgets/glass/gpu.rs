@@ -8,6 +8,7 @@
 use windows::{
     Win32::{
         Foundation::{HMODULE, HWND},
+        Graphics::Gdi::HMONITOR,
         Graphics::{
             Direct3D::{
                 D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0,
@@ -23,8 +24,8 @@ use windows::{
             Dxgi::{
                 Common::*, CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_PRESENT,
                 DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
-                DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice,
-                IDXGIFactory2, IDXGISwapChain1,
+                DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter,
+                IDXGIDevice, IDXGIFactory2, IDXGIOutput, IDXGISwapChain1,
             },
         },
     },
@@ -96,6 +97,10 @@ pub struct Gpu {
     scissor: ID3D11RasterizerState,
     cb_frame: ID3D11Buffer,
     cb_blur: ID3D11Buffer,
+    /// the adapter's outputs by monitor, to pace motion on the right monitor's vblank
+    adapter: IDXGIAdapter,
+    outputs: std::cell::RefCell<Vec<(isize, IDXGIOutput)>>,
+    instant_vblanks: std::cell::Cell<u32>,
 }
 
 /// A render target that can also be sampled.
@@ -221,6 +226,7 @@ impl Gpu {
             let dxgi_device: IDXGIDevice = device.cast()?;
             let factory: IDXGIFactory2 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
             let dcomp: IDCompositionDevice = DCompositionCreateDevice(&dxgi_device)?;
+            let adapter = dxgi_device.GetAdapter()?;
 
             let (vs, ps_down, ps_up, ps_glass) = match build_shaders(&device, &shader_source()) {
                 Ok(shaders) => shaders,
@@ -277,7 +283,59 @@ impl Gpu {
                 scissor: scissor.ok_or("no rasterizer state")?,
                 cb_frame,
                 cb_blur,
+                adapter,
+                outputs: std::cell::RefCell::new(Vec::new()),
+                instant_vblanks: std::cell::Cell::new(0),
             })
+        }
+    }
+
+    /// Waits for the next vblank of `monitor` (the one a motion plays on). Falls back to
+    /// the compositor clock when the monitor is unknown, on another adapter or asleep.
+    pub fn wait_vblank(&self, monitor: Option<HMONITOR>) {
+        let output = monitor.and_then(|monitor| {
+            let find = |list: &Vec<(isize, IDXGIOutput)>| {
+                list.iter()
+                    .find(|(m, _)| *m == monitor.0 as isize)
+                    .map(|(_, o)| o.clone())
+            };
+            if let Some(found) = find(&self.outputs.borrow()) {
+                return Some(found);
+            }
+            // displays changed (or first use): list the adapter's outputs again
+            let mut list = Vec::new();
+            let mut i = 0;
+            while let Ok(output) = unsafe { self.adapter.EnumOutputs(i) } {
+                if let Ok(desc) = unsafe { output.GetDesc() } {
+                    list.push((desc.Monitor.0 as isize, output));
+                }
+                i += 1;
+            }
+            let found = find(&list);
+            *self.outputs.borrow_mut() = list;
+            found
+        });
+        if let Some(output) = output {
+            let start = std::time::Instant::now();
+            if unsafe { output.WaitForVBlank() }.is_ok() {
+                // a wait that returns at once now and then is a vblank that was just due;
+                // several in a row is a monitor that is off: use the compositor instead
+                let instant = start.elapsed() < std::time::Duration::from_micros(200);
+                let streak = if instant {
+                    self.instant_vblanks.get() + 1
+                } else {
+                    0
+                };
+                self.instant_vblanks.set(streak);
+                if streak < 3 {
+                    return;
+                }
+            }
+            self.instant_vblanks.set(0);
+            self.outputs.borrow_mut().clear();
+        }
+        unsafe {
+            let _ = windows::Win32::Graphics::Dwm::DwmFlush();
         }
     }
 
