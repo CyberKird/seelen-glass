@@ -104,11 +104,14 @@ export function notePreviewRequested(requested: boolean): void {
   _previewRequested = requested;
 }
 
-/** Sends the poured card back (no-op when none is out or on its way). */
-export function dismissPreviewCard(): void {
+/**
+ * Sends the poured card back (no-op when none is out or on its way). `instant`: it is gone in the
+ * same frame, no sink (a context menu opens over it: a sinking card would ghost behind the menu).
+ */
+export function dismissPreviewCard(instant = false): void {
   if (!_previewCard && !_previewRequested) return;
   _previewRequested = false;
-  emit("weg-preview://dismiss", PREVIEW_OWNER).catch(console.error);
+  emit(instant ? "weg-preview://drop" : "weg-preview://dismiss", PREVIEW_OWNER).catch(console.error);
 }
 
 /** the cursor has been on the dock since it last hid: leaving it hides at once */

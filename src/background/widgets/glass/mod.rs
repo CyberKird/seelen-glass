@@ -69,6 +69,8 @@ const WM_GLASS_WAKE: u32 = WM_APP + 0x47;
 const REACH_PX: f32 = 162.0;
 /// Swap chains are sized on this grid, with this much room, so they rarely change.
 const AREA_GRID: i32 = 64;
+/// How long a glass that never had a backdrop waits for its own first read before a stand-in.
+const FIRST_READ_WAIT: Duration = Duration::from_millis(120);
 
 /// What the window event hook saw since the last tick: windows of other apps that
 /// appeared or vanished (their rects), focus / move / minimize (anything may have
@@ -492,8 +494,42 @@ impl Engine {
                     },
                 );
                 self.excluded_at = None;
+                self.precapture(webview);
             }
             Err(err) => log::error!("liquid glass plate could not be created: {err}"),
+        }
+    }
+
+    /// Reads what is behind a new glass right away, while its window is usually still hidden
+    /// (a lazy popup reports before its first show): its first frame then shows the real
+    /// backdrop, not a flat stand-in that turned into it ~300 ms later (a blink on first hover).
+    fn precapture(&mut self, webview: isize) {
+        let hwnd = HWND(webview as _);
+        let mut rect = RECT::default();
+        if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
+            return;
+        }
+        let Some(monitor) = monitor_rect(hwnd) else {
+            return;
+        };
+        let region = RECT {
+            left: rect.left.max(monitor.left),
+            top: rect.top.max(monitor.top),
+            right: rect.right.min(monitor.right),
+            bottom: rect.bottom.min(monitor.bottom),
+        };
+        if region.right <= region.left || region.bottom <= region.top {
+            return;
+        }
+        self.refresh_exclusions();
+        let queued = self.capture.request(CaptureRequest {
+            key: webview,
+            region,
+            excluded: self.excluded.clone(),
+        });
+        if let Some(surface) = self.surfaces.get_mut(&webview) {
+            surface.capture_pending = queued;
+            surface.capture_at = Instant::now();
         }
     }
 
@@ -1050,9 +1086,17 @@ impl Engine {
         let no_backdrop_yet = surface.capture_failures >= 2
             || (surface.capture_pending
                 && now.duration_since(surface.capture_at) > Duration::from_secs(1));
-        let tone = self
-            .tone
-            .or_else(|| no_backdrop_yet.then_some(([128, 128, 128, 255], false)));
+        // its own first read is on the way (~30-60 ms): wait for it rather than flash a flat
+        // stand-in that turns into the real backdrop a moment later (seen as a blink)
+        let first_read_soon = surface.capture_pending
+            && surface.capture_failures == 0
+            && now.duration_since(surface.capture_at) < FIRST_READ_WAIT;
+        let tone = if first_read_soon {
+            None
+        } else {
+            self.tone
+                .or_else(|| no_backdrop_yet.then_some(([128, 128, 128, 255], false)))
+        };
         if surface.backdrop.is_none() {
             if let Some((tone, rgba)) = tone {
                 let backdrop = self.gpu.backdrop(1, 1, rgba)?;
@@ -1064,6 +1108,10 @@ impl Engine {
             }
         }
 
+        if surface.backdrop.is_none() && first_read_soon {
+            // shown with its first frame once the read lands (it wakes this thread)
+            return Ok(Some(surface.capture_at + FIRST_READ_WAIT));
+        }
         let must_draw = surface.dirty || !surface.shown || moving;
         if must_draw && surface.backdrop.is_some() {
             match &mut surface.presenter {

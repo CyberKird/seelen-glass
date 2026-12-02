@@ -28,6 +28,12 @@
   /** Where the card sits in a poured stage (CSS px), and where it sat while shown (null = hidden). */
   let cardLeft = $state(0);
   let placedLeft: number | null = null;
+  /** natural width (CSS px) of the card where it was last placed, to morph from */
+  let placedWidth: number | null = null;
+  /** ends a width morph in progress (the card is gliding to another icon) */
+  let morphEnd: (() => void) | null = null;
+  /** the running glide came near where it lands once: its spring overshoot no longer hides the pictures */
+  let glideLanded = true;
   let shownWindows = "";
   let liveWindows = $state<string[]>([]);
   let previewChecked = $state(false);
@@ -80,6 +86,9 @@
     layoutDirty = false;
     const px = (value: number) => Math.round(value * devicePixelRatio);
     const content = contentViewport(list.getBoundingClientRect(), list);
+    // a card growing to a new width clips its list at its edge: so must DWM
+    const card = container.getBoundingClientRect();
+    content.right = Math.min(content.right, card.right - container.clientLeft);
     // a card pouring out of the dock is partly below the window: DWM must not draw there
     viewport = {
       left: Math.max(0, Math.ceil(content.left * devicePixelRatio)),
@@ -101,7 +110,8 @@
     return [glideEl, container, list].some((element) =>
       element.getAnimations().some((animation) =>
         animation instanceof CSSTransition &&
-        (animation.transitionProperty === "transform" || animation.transitionProperty === "opacity") &&
+        (animation.transitionProperty === "transform" || animation.transitionProperty === "opacity" ||
+          animation.transitionProperty === "width") &&
         (animation.pending || animation.playState === "running")
       )
     );
@@ -124,7 +134,10 @@
     // A glide along the dock moves the card up to ~80 px a frame. DWM, the webview and the glass
     // plate each show a frame at their own latency, so a picture re-placed every frame drifts off
     // the card: it waits until the card is (nearly) where it lands.
-    const gliding = Math.abs(new DOMMatrixReadOnly(getComputedStyle(glideEl).transform).m41) > 2;
+    const far = Math.abs(new DOMMatrixReadOnly(getComputedStyle(glideEl).transform).m41) > 2;
+    // only until it first arrives: hiding them again for the spring's overshoot made them blink
+    if (!far) glideLanded = true;
+    const gliding = far && !glideLanded;
     if (!widget.visible && opacity === 0) {
       release();
       return;
@@ -158,6 +171,43 @@
   }
 
   /**
+   * Gliding to an icon with a different number of windows, the card does not jump to its new
+   * width: it grows (or shrinks) on the glide's spring, the list keeping its final layout inside
+   * and the card's edge revealing it, so one thumbnail opens into two as one body.
+   */
+  function morphWidth(from: number | null, to: number): void {
+    morphEnd?.();
+    if (from === null || Math.abs(from - to) < 1) return;
+    const style = getComputedStyle(container);
+    // the inline width is the content box unless the theme sizes the border box
+    const extra = style.boxSizing === "border-box"
+      ? 0
+      : parseFloat(style.paddingLeft) + parseFloat(style.paddingRight) +
+        parseFloat(style.borderLeftWidth) + parseFloat(style.borderRightWidth);
+    list.style.width = `${list.offsetWidth}px`;
+    container.style.width = `${from - extra}px`;
+    void container.offsetWidth;
+    container.toggleAttribute("data-morph", true);
+    container.style.width = `${to - extra}px`;
+    const done = () => {
+      container.removeEventListener("transitionend", onEnd);
+      container.removeEventListener("transitioncancel", onEnd);
+      container.toggleAttribute("data-morph", false);
+      container.style.removeProperty("width");
+      list.style.removeProperty("width");
+      morphEnd = null;
+      invalidate();
+      reportCard();
+    };
+    const onEnd = (e: TransitionEvent) => {
+      if (e.target === container && e.propertyName === "width") done();
+    };
+    container.addEventListener("transitionend", onEnd);
+    container.addEventListener("transitioncancel", onEnd);
+    morphEnd = done;
+  }
+
+  /**
    * Places the card over the hovered icon. When it is already out (moving from one icon to the
    * next), the card glides there on a spring instead of closing and opening again: it jumps to
    * its new place in layout and starts from the old one through a transform the theme animates.
@@ -169,7 +219,12 @@
       placedLeft = null;
       return;
     }
+    // the width it shows now: mid-morph that is the morph's current width, not the last target
+    const shownWidth = container.hasAttribute("data-morph")
+      ? container.getBoundingClientRect().width
+      : placedWidth;
     await tick();
+    morphEnd?.();
     const width = container.offsetWidth;
     // over the icon, but never past the ends of the pill (it would hang off the glass it pours from)
     const low = Math.max(STAGE_EDGE, stage.left + PILL_INSET);
@@ -179,11 +234,14 @@
     );
     const from = widget.visible ? placedLeft : null;
     placedLeft = target;
+    placedWidth = width;
     if (from === null || Math.abs(from - target) < 0.5) {
       cardLeft = target;
+      if (from !== null) morphWidth(shownWidth, width);
       reportCard();
       return;
     }
+    glideLanded = false;
     glideEl.style.transition = "none";
     glideEl.style.transform = `translateX(${from - target}px)`;
     cardLeft = target;
@@ -191,6 +249,7 @@
     void glideEl.offsetWidth;
     glideEl.style.removeProperty("transition");
     glideEl.style.removeProperty("transform");
+    morphWidth(shownWidth, width);
     invalidate();
     reportCard();
   }
@@ -211,8 +270,16 @@
 
   onMount(() => {
     // only the dock that opened the card sends it back (each monitor has its own dock)
+    const ownedBy = (owner: string | null) => !owner || !previewState.owner || owner === previewState.owner;
     const unlistenDismiss = listen<string | null>("weg-preview://dismiss", ({ payload }) => {
-      if (widget.visible && (!payload || !previewState.owner || payload === previewState.owner)) widget.hide();
+      if (widget.visible && ownedBy(payload)) widget.hide();
+    });
+    // a context menu opens over the card: it goes in this frame, glass included (no sink)
+    const unlistenDrop = listen<string | null>("weg-preview://drop", ({ payload }) => {
+      if (!widget.visible || !ownedBy(payload)) return;
+      const root = document.documentElement;
+      root.toggleAttribute("data-preview-drop", true);
+      void widget.hide().finally(() => root.toggleAttribute("data-preview-drop", false));
     });
     // the card, not its transparent stage, keeps the hovered popup open
     widget.setHoverArea((win) => {
@@ -239,6 +306,8 @@
         return;
       }
       placedLeft = null;
+      placedWidth = null;
+      morphEnd?.();
       shownWindows = "";
       reportCard();
       // The live pictures go at once, in the frame the card starts leaving: DWM shows them at its
@@ -250,6 +319,7 @@
       observer.disconnect();
       unsubscribe();
       unlistenDismiss.then((unlisten) => unlisten()).catch(console.error);
+      unlistenDrop.then((unlisten) => unlisten()).catch(console.error);
       release();
     };
   });

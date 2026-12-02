@@ -46,7 +46,7 @@
   function onPointerDown(e: PointerEvent) {
     // a click on an app with several windows opens its card (onClick); any other press closes it
     if (e.button === 0 && windows.length > 1) return;
-    previewPress(item.id);
+    previewPress(item.id, e.button === 2);
   }
 
   function onClick() {

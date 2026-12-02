@@ -31,11 +31,11 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 /** a card was opened and has not reported itself yet: an old "gone" report is not about it */
 let awaitingCard = false;
 
-function perform(action: PreviewAction): void {
+function perform(action: PreviewAction, instant = false): void {
   if (!action) return;
   if (action.type === "dismiss") {
     awaitingCard = false;
-    dismissPreviewCard();
+    dismissPreviewCard(instant);
     return;
   }
   const item = previewItems.get(action.key);
@@ -60,9 +60,12 @@ function schedule(): void {
   }, Math.max(0, at - performance.now()));
 }
 
-/** Context menu, click on a one-window app, drag: the card closes and stays closed on that item. */
-export function previewPress(key: string | null): void {
-  perform(machine.press(key));
+/**
+ * Context menu, click on a one-window app, drag: the card closes and stays closed on that item.
+ * `instant` (right button): the card is dropped without its sink, the menu opens in its place.
+ */
+export function previewPress(key: string | null, instant = false): void {
+  perform(machine.press(key), instant);
   schedule();
 }
 
