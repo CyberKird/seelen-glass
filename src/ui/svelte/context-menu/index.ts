@@ -31,6 +31,9 @@ await Widget.self.init({
   autoSizeByContent: root,
   toggleOnTrigger: false,
 });
+// between uses the menu stays on screen, parked (transparent, click-through), so it opens awake:
+// text and glass in the same frame instead of the text ~100 ms after the glass
+Widget.self.keepWindowShown();
 
 mount(App, {
   target: frame,
