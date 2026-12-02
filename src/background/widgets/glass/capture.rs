@@ -276,26 +276,33 @@ pub struct CaptureResult {
 pub struct CaptureWorker {
     requests: std::sync::mpsc::Sender<CaptureRequest>,
     pub results: std::sync::mpsc::Receiver<CaptureResult>,
+    /// the capture thread sleeps in its message wait until a request wakes it
+    thread_id: u32,
 }
+
+/// Posted to the capture thread when a request was queued.
+const WM_CAPTURE_REQUEST: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x48;
 
 impl CaptureWorker {
     /// `notify` is posted to `render_thread` whenever a result is ready.
     pub fn spawn(render_thread: u32, notify: u32) -> Result<Self> {
         use std::sync::mpsc;
         use windows::Win32::UI::WindowsAndMessaging::{
-            DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, PostThreadMessageW, TranslateMessage,
+            DispatchMessageW, GetMessageW, MSG, PostThreadMessageW, TranslateMessage,
         };
 
         let (request_tx, request_rx) = mpsc::channel::<CaptureRequest>();
         let (result_tx, result_rx) = mpsc::channel::<CaptureResult>();
-        let (ready_tx, ready_rx) = mpsc::channel::<std::result::Result<(), String>>();
+        let (ready_tx, ready_rx) = mpsc::channel::<std::result::Result<u32, String>>();
 
         std::thread::Builder::new()
             .name("liquid-glass-capture".into())
             .spawn(move || {
                 let mut magnifier = match Magnifier::new() {
                     Ok(magnifier) => {
-                        let _ = ready_tx.send(Ok(()));
+                        // the magnifier's windows gave this thread its message queue
+                        let id = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
+                        let _ = ready_tx.send(Ok(id));
                         magnifier
                     }
                     Err(err) => {
@@ -304,20 +311,24 @@ impl CaptureWorker {
                     }
                 };
                 loop {
-                    // keep the magnifier's windows serviced between captures
-                    unsafe {
-                        let mut msg = MSG::default();
-                        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                            let _ = TranslateMessage(&msg);
-                            DispatchMessageW(&msg);
+                    let request = match request_rx.try_recv() {
+                        Ok(request) => request,
+                        Err(mpsc::TryRecvError::Disconnected) => return,
+                        Err(mpsc::TryRecvError::Empty) => {
+                            // sleep until a request (or a message for the magnifier's windows)
+                            unsafe {
+                                let mut msg = MSG::default();
+                                if GetMessageW(&mut msg, None, 0, 0).0 <= 0 {
+                                    return;
+                                }
+                                if msg.message != WM_CAPTURE_REQUEST {
+                                    let _ = TranslateMessage(&msg);
+                                    DispatchMessageW(&msg);
+                                }
+                            }
+                            continue;
                         }
-                    }
-                    let request =
-                        match request_rx.recv_timeout(std::time::Duration::from_millis(250)) {
-                            Ok(request) => request,
-                            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                            Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                        };
+                    };
                     let host = magnifier.host().0 as isize;
                     magnifier.set_excluded(
                         request
@@ -344,9 +355,10 @@ impl CaptureWorker {
             })?;
 
         match ready_rx.recv() {
-            Ok(Ok(())) => Ok(Self {
+            Ok(Ok(thread_id)) => Ok(Self {
                 requests: request_tx,
                 results: result_rx,
+                thread_id,
             }),
             Ok(Err(err)) => Err(err.into()),
             Err(_) => Err("capture thread ended before starting".into()),
@@ -354,6 +366,17 @@ impl CaptureWorker {
     }
 
     pub fn request(&self, request: CaptureRequest) -> bool {
-        self.requests.send(request).is_ok()
+        if self.requests.send(request).is_err() {
+            return false;
+        }
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW(
+                self.thread_id,
+                WM_CAPTURE_REQUEST,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
+        true
     }
 }

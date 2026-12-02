@@ -8,14 +8,17 @@
 //!
 //! Cost model: everything runs on one thread that sleeps in the message wait.
 //! Nothing visible means no timer at all. While a glass is on screen, the
-//! backdrop is sampled at 30 Hz for a second after anything changed and at a
-//! few hertz otherwise; a frame is only drawn when the backdrop or the shapes
-//! actually changed, and only the strip under the shapes is ever read.
+//! backdrop is sampled at 10 Hz for a second after it really changed (or a
+//! window behind appeared, vanished, moved or took the focus), and then less and
+//! less often while it stays the same (0.4 s doubling up to 2 s). A frame is only
+//! drawn when the backdrop or the shapes changed, only the pixels the shapes can
+//! reach are rasterized, and the swap chain only covers that part of the window.
 
 mod capture;
 mod gpu;
 
 use std::{
+    cell::RefCell,
     collections::HashMap,
     sync::{OnceLock, mpsc},
     time::{Duration, Instant},
@@ -29,15 +32,19 @@ use windows::{
             GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
         },
         System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentProcessId},
+        UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook},
         UI::WindowsAndMessaging::{
-            CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows,
-            GW_HWNDNEXT, GWL_EXSTYLE, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
-            GetWindowRect, GetWindowThreadProcessId, HWND_NOTOPMOST, IsIconic, IsWindow,
-            IsWindowVisible, IsZoomed, LWA_ALPHA, MSG, MWMO_INPUTAVAILABLE,
-            MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostThreadMessageW, QS_ALLINPUT,
+            CHILDID_SELF, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+            EVENT_OBJECT_HIDE, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND,
+            EVENT_SYSTEM_MOVESIZESTART, EnumWindows, GA_ROOT, GW_HWNDNEXT, GWL_EXSTYLE,
+            GetAncestor, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
+            GetWindowThreadProcessId, HWND_NOTOPMOST, IsIconic, IsWindow, IsWindowVisible,
+            IsZoomed, LWA_ALPHA, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx,
+            OBJID_WINDOW, PM_REMOVE, PeekMessageW, PostThreadMessageW, QS_ALLINPUT,
             RegisterClassExW, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
             SWP_NOSIZE, SetLayeredWindowAttributes, SetWindowPos, ShowWindow, TranslateMessage,
-            WM_APP, WM_QUIT, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+            WINEVENT_OUTOFCONTEXT, WM_APP, WM_QUIT, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
             WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
             WS_POPUP,
         },
@@ -48,13 +55,111 @@ use windows::{
 use crate::error::Result;
 
 use capture::{CaptureRequest, CaptureResult, CaptureWorker};
-use gpu::{Backdrop, FrameConstants, Gpu, MAX_SHAPES, Presenter};
+use gpu::{Backdrop, FrameConstants, Gpu, MAX_SHAPES, Presenter, PxRect};
 
-const FAST_INTERVAL: Duration = Duration::from_millis(50);
+/// backdrop sampling right after it changed (`capture_fast_ms` in liquid-glass.ini)
+const FAST_INTERVAL_MS: f32 = 100.0;
+/// first sampling interval once it stopped changing; it doubles up to `IDLE_MAX_MS`
 const SLOW_INTERVAL: Duration = Duration::from_millis(400);
+/// slowest sampling of a backdrop that does not change (`capture_idle_ms` in liquid-glass.ini)
+const IDLE_MAX_MS: f32 = 2000.0;
 const FAST_WINDOW: Duration = Duration::from_secs(1);
 const EXCLUSION_REFRESH: Duration = Duration::from_secs(2);
 const WM_GLASS_WAKE: u32 = WM_APP + 0x47;
+/// The glass pass skips every pixel farther than this from the outline (see glass.hlsl).
+const REACH_PX: f32 = 162.0;
+/// Swap chains are sized on this grid, with this much room, so they rarely change.
+const AREA_GRID: i32 = 64;
+
+/// What the window event hook saw since the last tick: windows of other apps that
+/// appeared or vanished (their rects), focus / move / minimize (anything may have
+/// changed behind the glass) and windows of this process (refresh the exclusions).
+#[derive(Default)]
+struct Pokes {
+    all: bool,
+    rects: Vec<RECT>,
+    own: bool,
+}
+
+impl Pokes {
+    fn any(&self) -> bool {
+        self.all || self.own || !self.rects.is_empty()
+    }
+}
+
+thread_local! {
+    static POKES: RefCell<Pokes> = RefCell::new(Pokes::default());
+}
+
+unsafe extern "system" fn on_win_event(
+    _hook: HWINEVENTHOOK,
+    event: u32,
+    hwnd: HWND,
+    id_object: i32,
+    id_child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    if id_object != OBJID_WINDOW.0 || id_child != CHILDID_SELF as i32 || hwnd.0.is_null() {
+        return;
+    }
+    if event == EVENT_OBJECT_SHOW || event == EVENT_OBJECT_HIDE {
+        unsafe {
+            if GetAncestor(hwnd, GA_ROOT) != hwnd {
+                return;
+            }
+            let mut pid = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            let own = pid == GetCurrentProcessId();
+            let mut rect = RECT::default();
+            let has_rect = GetWindowRect(hwnd, &mut rect).is_ok();
+            POKES.with_borrow_mut(|pokes| {
+                if own {
+                    pokes.own = true;
+                } else if !has_rect || pokes.rects.len() >= 32 {
+                    pokes.all = true;
+                } else {
+                    pokes.rects.push(rect);
+                }
+            });
+        }
+        return;
+    }
+    POKES.with_borrow_mut(|pokes| pokes.all = true);
+}
+
+fn install_window_hooks() {
+    let ranges = [
+        (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+        (EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND),
+        (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
+        (EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE),
+    ];
+    for (min, max) in ranges {
+        let hook = unsafe {
+            SetWinEventHook(
+                min,
+                max,
+                None,
+                Some(on_win_event),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT,
+            )
+        };
+        if hook.0.is_null() {
+            log::warn!("liquid glass: window event hook {min:#x} unavailable");
+        }
+    }
+}
+
+fn rects_touch(a: &RECT, b: &RECT) -> bool {
+    a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+}
+
+fn area_within(inner: &PxRect, outer: &PxRect) -> bool {
+    inner[0] >= outer[0] && inner[1] >= outer[1] && inner[2] <= outer[2] && inner[3] <= outer[3]
+}
 
 enum Command {
     SetLayer { webview: isize, layer: GlassLayer },
@@ -137,6 +242,10 @@ struct Surface {
     fusion: Vec<f32>,
     /// the backdrop is a flat stand-in until the first capture arrives
     placeholder: bool,
+    /// next sampling interval while the backdrop stays the same (doubles up to the idle max)
+    idle_interval: Duration,
+    /// part of the plate window the swap chain covers (window px); grows while shown
+    area: Option<PxRect>,
 }
 
 struct Engine {
@@ -158,6 +267,9 @@ struct Engine {
     /// average colour (and channel order) of the last capture: the stand-in
     /// backdrop of a glass that appears before its own first capture
     tone: Option<([u8; 4], bool)>,
+    /// backdrop sampling while it changes and the slowest one while it does not (liquid-glass.ini)
+    fast_interval: Duration,
+    idle_max: Duration,
 }
 
 fn rect_eq(a: &RECT, b: &RECT) -> bool {
@@ -247,6 +359,7 @@ impl Engine {
         let gpu = Gpu::new()?;
         let render_thread = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
         let capture = CaptureWorker::spawn(render_thread, WM_GLASS_WAKE)?;
+        install_window_hooks();
         unsafe {
             let instance = GetModuleHandleW(None)?;
             let class = WNDCLASSEXW {
@@ -258,7 +371,7 @@ impl Engine {
             };
             RegisterClassExW(&class);
         }
-        Ok(Self {
+        let mut engine = Self {
             gpu,
             capture,
             excluded: Vec::new(),
@@ -267,13 +380,42 @@ impl Engine {
             started: Instant::now(),
             shader_stamp: shader_stamp(),
             animating: false,
-            lead: read_lead(),
-            fuse_px: read_ini("fuse_px", DEFAULT_FUSE_PX, 0.0, 200.0),
+            lead: Duration::ZERO,
+            fuse_px: DEFAULT_FUSE_PX,
             tone: None,
-        })
+            fast_interval: Duration::ZERO,
+            idle_max: Duration::ZERO,
+        };
+        engine.read_settings();
+        Ok(engine)
+    }
+
+    /// liquid-glass.ini, read in one go
+    fn read_settings(&mut self) {
+        let text = gpu::override_path()
+            .and_then(|path| std::fs::read_to_string(path.with_file_name("liquid-glass.ini")).ok())
+            .unwrap_or_default();
+        let ms = |v: f32| Duration::from_secs_f32(v / 1000.0);
+        self.lead = ms(ini_value(&text, "lead_ms", 8.0, 0.0, 60.0));
+        self.fuse_px = ini_value(&text, "fuse_px", DEFAULT_FUSE_PX, 0.0, 200.0);
+        self.fast_interval = ms(ini_value(
+            &text,
+            "capture_fast_ms",
+            FAST_INTERVAL_MS,
+            16.0,
+            1000.0,
+        ));
+        self.idle_max = ms(ini_value(
+            &text,
+            "capture_idle_ms",
+            IDLE_MAX_MS,
+            400.0,
+            10000.0,
+        ));
     }
 
     fn run(&mut self, receiver: mpsc::Receiver<Command>) {
+        let mut next: Option<Instant> = Some(Instant::now());
         loop {
             unsafe {
                 let mut msg = MSG::default();
@@ -286,25 +428,32 @@ impl Engine {
                 }
             }
 
+            let mut work = false;
             while let Ok(command) = receiver.try_recv() {
+                work = true;
                 match command {
                     Command::SetLayer { webview, layer } => self.set_layer(webview, layer),
                 }
             }
             while let Ok(result) = self.capture.results.try_recv() {
+                work = true;
                 if let Err(err) = self.on_capture(result) {
                     log::warn!("liquid glass backdrop upload failed: {err}");
                 }
             }
+            work |= POKES.with_borrow(Pokes::any);
 
-            self.animating = false;
-            let next = self.tick();
-            if self.animating {
-                // one frame per composition, in step with the webview's own transition
-                unsafe {
-                    let _ = windows::Win32::Graphics::Dwm::DwmFlush();
+            // wakes for nothing (an event of a window far from any glass) do no work
+            if work || self.animating || next.is_some_and(|at| Instant::now() >= at) {
+                self.animating = false;
+                next = self.tick();
+                if self.animating {
+                    // one frame per composition, in step with the webview's own transition
+                    unsafe {
+                        let _ = windows::Win32::Graphics::Dwm::DwmFlush();
+                    }
+                    continue;
                 }
-                continue;
             }
             let timeout = match next {
                 Some(at) => at.saturating_duration_since(Instant::now()).as_millis() as u32,
@@ -325,10 +474,10 @@ impl Engine {
                         layer.shapes.len()
                     );
                 }
+                // the backdrop did not change: no faster sampling for a new outline
                 surface.layer = layer;
                 surface.layer_at = Instant::now();
                 surface.dirty = true;
-                surface.last_change = Instant::now();
             }
             return;
         }
@@ -361,6 +510,8 @@ impl Engine {
                         capture_pending: false,
                         fusion: Vec::new(),
                         placeholder: false,
+                        idle_interval: SLOW_INTERVAL,
+                        area: None,
                     },
                 );
                 self.excluded_at = None;
@@ -407,8 +558,7 @@ impl Engine {
         }
         self.excluded_at = Some(now);
 
-        self.lead = read_lead();
-        self.fuse_px = read_ini("fuse_px", DEFAULT_FUSE_PX, 0.0, 200.0);
+        self.read_settings();
 
         // the shader override is checked on the same slow cadence
         let stamp = shader_stamp();
@@ -461,8 +611,12 @@ impl Engine {
         if sum == surface.checksum && !region_changed && surface.backdrop.is_some() {
             return Ok(());
         }
+        if sum != surface.checksum {
+            // the scene behind moves: sample fast again for a while
+            surface.last_change = Instant::now();
+            surface.idle_interval = SLOW_INTERVAL;
+        }
         surface.checksum = sum;
-        surface.last_change = Instant::now();
         surface.placeholder = false;
         self.tone = Some((average(&frame.pixels), frame.rgba));
         let reuse = surface
@@ -500,12 +654,33 @@ impl Engine {
             }
             needs_exclusions = true;
         }
-        if needs_exclusions {
+
+        // windows behind a glass appeared, vanished, moved or took the focus: sample now
+        let now = Instant::now();
+        let pokes = POKES.with_borrow_mut(std::mem::take);
+        if pokes.own {
+            self.excluded_at = None;
+        }
+        if pokes.all || !pokes.rects.is_empty() {
+            for surface in self.surfaces.values_mut().filter(|s| s.shown) {
+                if pokes.all || pokes.rects.iter().any(|r| rects_touch(r, &surface.region)) {
+                    surface.last_change = now;
+                    surface.idle_interval = SLOW_INTERVAL;
+                    surface.next_capture = surface.next_capture.min(now);
+                }
+            }
+        }
+
+        // the exclusion list (and the ini / shader override) is only needed by captures
+        let capture_soon = self
+            .surfaces
+            .values()
+            .any(|s| !s.capture_pending && (s.backdrop.is_none() || s.next_capture <= now));
+        if needs_exclusions && (capture_soon || self.excluded_at.is_none()) {
             self.refresh_exclusions();
         }
 
         // where every glass is on screen this frame, then which ones touch
-        let now = Instant::now();
         let placed: HashMap<isize, Placed> = self
             .surfaces
             .iter()
@@ -584,6 +759,98 @@ impl Engine {
             return Ok(None);
         }
         let fused = shapes.iter().any(|(_, _, f)| f.is_some());
+        let appearing = !surface.shown;
+        if appearing {
+            // what was behind may have changed while hidden: read it right away, then fast
+            surface.last_change = now;
+            surface.idle_interval = SLOW_INTERVAL;
+            surface.next_capture = surface.next_capture.min(now);
+        }
+        // a neck that has to bridge a gap gets wider, so it stretches instead of tearing
+        let k = self.fuse_px * placed.dpr + 2.6 * fusion.map_or(0.0, |f| f.stretch);
+
+        // The pixels the glass can reach this frame (window px): the shapes, their
+        // widest shadow and the neck of a fusion. Everything else stays transparent.
+        let reach_pad = REACH_PX + if fused { k } else { 0.0 };
+        let clamp_area = |a: PxRect| -> PxRect {
+            [
+                a[0].clamp(0, width as i32),
+                a[1].clamp(0, height as i32),
+                a[2].clamp(0, width as i32),
+                a[3].clamp(0, height as i32),
+            ]
+        };
+        let grow = |acc: &mut PxRect, r: [f32; 4], pad: f32| {
+            acc[0] = acc[0].min((r[0] - pad).floor() as i32);
+            acc[1] = acc[1].min((r[1] - pad).floor() as i32);
+            acc[2] = acc[2].max((r[0] + r[2] + pad).ceil() as i32);
+            acc[3] = acc[3].max((r[1] + r[3] + pad).ceil() as i32);
+        };
+        let empty: PxRect = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
+        let mut reach = empty;
+        for (_, r, _) in &shapes {
+            grow(&mut reach, *r, reach_pad);
+        }
+        let reach = clamp_area(reach);
+        // The swap chain covers the reach over the whole running motion (so a slide or a
+        // glide never resizes it), with room for a spring overshoot, on a coarse grid.
+        let mut want = reach;
+        if let (true, Some(motion)) = (placed.moving, &surface.layer.motion) {
+            let span = [
+                (motion.to[0] - motion.from[0]).abs() * placed.dpr * 0.25,
+                (motion.to[1] - motion.from[1]).abs() * placed.dpr * 0.25,
+            ];
+            for at in &placed.resting {
+                for offset in [motion.from, motion.to] {
+                    let r = [
+                        at[0] - origin[0] + offset[0] * placed.dpr - span[0],
+                        at[1] - origin[1] + offset[1] * placed.dpr - span[1],
+                        at[2] + 2.0 * span[0],
+                        at[3] + 2.0 * span[1],
+                    ];
+                    grow(&mut want, r, reach_pad);
+                }
+            }
+        }
+        let path = clamp_area(want);
+        let want = clamp_area([
+            (path[0] - AREA_GRID).div_euclid(AREA_GRID) * AREA_GRID,
+            (path[1] - AREA_GRID).div_euclid(AREA_GRID) * AREA_GRID,
+            (path[2] + 2 * AREA_GRID - 1).div_euclid(AREA_GRID) * AREA_GRID,
+            (path[3] + 2 * AREA_GRID - 1).div_euclid(AREA_GRID) * AREA_GRID,
+        ]);
+        // shrinks only when the glass (re)appears: while shown it only grows, so it does
+        // not move under the glass in the middle of an interaction
+        let area = match surface.area {
+            Some(current) if !appearing => {
+                let current = clamp_area(current);
+                if area_within(&path, &current) {
+                    current
+                } else {
+                    [
+                        current[0].min(want[0]),
+                        current[1].min(want[1]),
+                        current[2].max(want[2]),
+                        current[3].max(want[3]),
+                    ]
+                }
+            }
+            _ => want,
+        };
+        if area[2] <= area[0] || area[3] <= area[1] {
+            Self::hide(surface);
+            return Ok(if moving {
+                self.animating = true;
+                Some(now)
+            } else {
+                None
+            });
+        }
+        if surface.area != Some(area) {
+            surface.area = Some(area);
+            surface.dirty = true;
+        }
+
         let ghosts: Vec<&Ghost> = match fusion {
             Some(f) if fused => f.ghosts.iter().take(MAX_SHAPES - shapes.len()).collect(),
             _ => Vec::new(),
@@ -660,11 +927,19 @@ impl Engine {
         // to be redrawn, at full frame rate and without any capture. A panel
         // hanging from another glass also reads a little across the joint, so
         // its bent rim there sees what the other plate sees.
+        // A window much taller than its glass (the task switcher covers the desktop) only
+        // reads the band its swap chain covers, which already holds any motion.
+        let tall =
+            monitor_rect(webview).is_some_and(|m| (rect.bottom - rect.top) * 2 > m.bottom - m.top);
         let mut region = RECT {
             left: i32::MAX,
-            top: rect.top,
+            top: if tall { rect.top + area[1] } else { rect.top },
             right: i32::MIN,
-            bottom: rect.bottom,
+            bottom: if tall {
+                rect.top + area[3]
+            } else {
+                rect.bottom
+            },
         };
         for (shape, r, clip) in &shapes {
             let pad = (shape.bevel * placed.dpr * shape.refraction.abs() * 1.6 + 4.0).ceil() as i32;
@@ -728,9 +1003,12 @@ impl Engine {
             });
             surface.capture_pending = queued;
             let interval = if now.duration_since(surface.last_change) < FAST_WINDOW {
-                FAST_INTERVAL
+                self.fast_interval
             } else {
-                SLOW_INTERVAL
+                // nothing moves behind: back off, 0.4 s doubling up to the idle max
+                let interval = surface.idle_interval.min(self.idle_max);
+                surface.idle_interval = (interval * 2).min(self.idle_max);
+                interval
             };
             surface.next_capture = now + interval;
         }
@@ -752,9 +1030,9 @@ impl Engine {
         let must_draw = surface.dirty || !surface.shown || moving;
         if must_draw && surface.backdrop.is_some() {
             match &mut surface.presenter {
-                Some(presenter) => self.gpu.resize(presenter, width, height)?,
+                Some(presenter) => self.gpu.resize(presenter, area)?,
                 None => {
-                    surface.presenter = Some(self.gpu.presenter(surface.plate, width, height)?);
+                    surface.presenter = Some(self.gpu.presenter(surface.plate, area)?);
                 }
             }
 
@@ -769,8 +1047,6 @@ impl Engine {
                 time: now.duration_since(self.started).as_secs_f32(),
                 ..Default::default()
             };
-            // a neck that has to bridge a gap gets wider, so it stretches instead of tearing
-            let k = self.fuse_px * placed.dpr + 2.6 * fusion.map_or(0.0, |f| f.stretch);
             let entries = shapes
                 .iter()
                 .map(|(shape, r, clip)| (*shape, *r, placed.dpr, *clip, false))
@@ -799,7 +1075,7 @@ impl Engine {
                 }
             }
             if let (Some(presenter), Some(backdrop)) = (&surface.presenter, &surface.backdrop) {
-                self.gpu.draw(presenter, backdrop, &frame)?;
+                self.gpu.draw(presenter, backdrop, &frame, reach)?;
             }
             surface.dirty = false;
             if !surface.shown {
@@ -1090,22 +1366,14 @@ mod tests {
     }
 }
 
-/// `lead_ms = N` in %APPDATA%/com.seelen.seelen-ui/liquid-glass.ini (default 8).
-fn read_lead() -> Duration {
-    Duration::from_secs_f32(read_ini("lead_ms", 8.0, 0.0, 60.0) / 1000.0)
-}
-
 const DEFAULT_FUSE_PX: f32 = 30.0;
 
-/// `key = N` in %APPDATA%/com.seelen.seelen-ui/liquid-glass.ini, clamped.
-fn read_ini(name: &str, default: f32, min: f32, max: f32) -> f32 {
-    gpu::override_path()
-        .and_then(|path| std::fs::read_to_string(path.with_file_name("liquid-glass.ini")).ok())
-        .and_then(|text| {
-            text.lines().find_map(|line| {
-                let (key, value) = line.split_once('=')?;
-                (key.trim() == name).then(|| value.trim().parse::<f32>().ok())?
-            })
+/// `key = N` in the text of %APPDATA%/com.seelen.seelen-ui/liquid-glass.ini, clamped.
+fn ini_value(text: &str, name: &str, default: f32, min: f32, max: f32) -> f32 {
+    text.lines()
+        .find_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            (key.trim() == name).then(|| value.trim().parse::<f32>().ok())?
         })
         .unwrap_or(default)
         .clamp(min, max)

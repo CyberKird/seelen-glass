@@ -179,11 +179,11 @@
   }
 }
 
-// Real glass: the window gets a DWM acrylic backdrop and OS rounded corners
-// (applied by the SluGlass helper), so the sheet fills the window edge to edge.
-// Acrylic, not the liquid-glass engine: the helper would put its acrylic over
-// the engine's plate (double, muddy glass) and the system blur costs nothing.
-// The wash is the panels' tone, a bit denser so 360 labels stay readable.
+// Real glass: the sheet is a plate of the liquid-glass engine, the panels'
+// material with a denser wash so 360 labels stay readable (the SluGlass helper
+// leaves the window without acrylic once the engine is there, else the two
+// would stack into muddy double glass). Without the engine the window keeps the
+// helper's acrylic and this wash.
 body #root:has(.apps-menu[data-fullscreen="false"]) {
   padding: 0;
 }
@@ -195,6 +195,22 @@ body #root:has(.apps-menu[data-fullscreen="false"]) {
   border: none;
   border-radius: 0;
   box-shadow: none;
+}
+
+.apps-menu[data-fullscreen="false"] {
+  --liquid-glass: on;
+  --liquid-glass-refraction: 1.3;
+  --liquid-glass-bevel: 18;
+  --liquid-glass-dispersion: 0.06;
+  --liquid-glass-frost: 1;
+  --liquid-glass-tint: light-dark(rgb(250 250 252 / 0.5), rgb(20 20 23 / 0.62));
+  --liquid-glass-light: 0.9;
+  --liquid-glass-light-angle: -35;
+}
+
+:root[data-liquid-glass] .apps-menu[data-fullscreen="false"] {
+  background-color: transparent;
+  border-radius: 28px;
 }
 
 // ------------------------------------------------------------------ motion
@@ -241,5 +257,66 @@ body #root:has(.apps-menu[data-fullscreen="false"]) {
     transition:
       background-color 60ms ease,
       scale 90ms cubic-bezier(0.3, 0, 0.6, 1);
+  }
+}
+
+// ------------------------------------------------------------------ on the engine
+// The engine replays CSS transform transitions natively (one spring, glass and
+// content in the same frames), so with real glass the sheet moves by transform
+// only and the window does not fade (the glass would have to chase opacity):
+// the content fades a beat after the sheet arrives.
+:root[data-liquid-glass] {
+  opacity: 1 !important;
+  transition: none !important;
+
+  .apps-menu[data-fullscreen="false"] {
+    translate: none;
+    scale: none;
+    transform: translateY(0);
+    --liquid-glass-spring: var(--glass-spring-sheet-k);
+    transition: transform var(--glass-spring-sheet-ms) var(--glass-spring-sheet) !important;
+
+    > * {
+      opacity: 1;
+      transition: opacity 160ms ease-out 40ms !important;
+    }
+  }
+
+  &[data-widget-hidden] .apps-menu[data-fullscreen="false"] {
+    translate: none;
+    scale: none;
+    transform: translateY(16px);
+    --liquid-glass-spring: var(--glass-spring-sink-k);
+    transition: transform var(--glass-spring-sink-ms) var(--glass-spring-sink) !important;
+
+    > * {
+      opacity: 0;
+      transition: opacity 120ms cubic-bezier(0.4, 0, 1, 1) !important;
+    }
+  }
+}
+
+// ------------------------------------------------------------------ poured from the top bar
+// When the drawer opens under a top bar (the shell rests the window on the
+// bar's bottom edge and marks the root), the engine melts sheet and bar into
+// one body: the sheet pours out of the bar on the pour spring, with room under
+// it for the overshoot, and tucks back into the bar on close, like the bar's
+// menus.
+:root[data-liquid-glass][data-poured-from-bar] {
+  .apps-menu[data-fullscreen="false"] {
+    height: calc(100% - 30px);
+    --liquid-glass-spring: var(--glass-spring-pour-k);
+    transition: transform var(--glass-spring-pour-ms) var(--glass-spring-pour) !important;
+  }
+
+  &[data-widget-hidden] .apps-menu[data-fullscreen="false"] {
+    transform: translateY(-100%);
+    --liquid-glass-spring: var(--glass-spring-tuck-k);
+    transition: transform var(--glass-spring-tuck-ms) var(--glass-spring-tuck) !important;
+
+    > * {
+      opacity: 0;
+      transition: opacity var(--glass-spring-tuck-ms) cubic-bezier(0.7, 0, 1, 1) !important;
+    }
   }
 }

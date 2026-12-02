@@ -110,6 +110,7 @@ $effect.root(() => {
     let cancelled = false;
 
     if (showing) {
+      widget.announceOpened();
       widget.show().then(async () => {
         if (!cancelled) {
           await widget.focus();
@@ -152,7 +153,8 @@ $effect.root(() => {
           onAltKeyUp();
         }
         wasAltDown = isAltDown;
-        await new Promise((resolve) => setTimeout(resolve, 50));
+        // native Alt+Tab picks the moment Alt is released: poll at frame rate, not 50 ms
+        await new Promise((resolve) => setTimeout(resolve, 16));
       }
     };
     poll();

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { invoke, SeelenCommand } from "@seelen-ui/lib";
+  import { triggerDockMenu } from "../../dockMenu.anchor.ts";
   import { CanvasSize, type WegPluginItem as WegPluginPayload, type WidgetId } from "@seelen-ui/lib/types";
   import type { PluginWegItem } from "../../types.ts";
   import { t } from "../../i18n/index.ts";
@@ -66,9 +66,6 @@
 
   function handleContextMenu(e: MouseEvent) {
     e.stopPropagation();
-    const alignX = settingsState.popupAlignX;
-    const alignY = settingsState.popupAlignY;
-
     const menu = getMenuForItem($t, item);
 
     if (customIconKey) {
@@ -79,10 +76,7 @@
       menu.items.unshift(getEmptyTrashBinEntry($t), { type: "Separator" });
     }
 
-    invoke(SeelenCommand.TriggerContextMenu, {
-      menu: { ...menu, alignX, alignY },
-      forwardTo: null,
-    });
+    triggerDockMenu(menu, e.currentTarget as HTMLElement);
   }
 
   // during mount (e.g. inside the drag overlay portal) layout may not be

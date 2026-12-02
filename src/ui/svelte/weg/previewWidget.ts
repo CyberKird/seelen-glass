@@ -2,40 +2,43 @@ import { invoke, SeelenCommand, Widget } from "@seelen-ui/lib";
 import { Alignment, SeelenWegSide, TriggerSource, type UserAppWindow, type WidgetId } from "@seelen-ui/lib/types";
 import { settingsState } from "./state/settings.svelte.ts";
 
-/** Hover time on a dock item before its preview opens. */
-const HOVER_DWELL_MS = 250;
 /**
- * Moving from the item whose preview is open straight onto another item (within this time)
- * switches the preview instantly, without the dwell, like the native taskbar.
+ * Dock apps that can show a preview, by item id. The hover state machine reads their rectangles
+ * against the real cursor (previewHover.ts); nothing here depends on `:hover`.
  */
-const HOVER_SWITCH_MS = 300;
+export interface PreviewItem {
+  el: HTMLElement;
+  windows: () => UserAppWindow[];
+}
+export const previewItems = new Map<string, PreviewItem>();
 
-let hoverPreviewItem: HTMLElement | null = null;
-let hoverPreviewLeftAt = -Infinity;
+/**
+ * Which dock opened the preview. Every dock (one per monitor) hears the preview's reports, so the
+ * card names its owner and only the owner keeps it, sends it back or tracks it.
+ */
+export const PREVIEW_OWNER = Widget.getCurrent().decoded.label;
 
-/** Delay before a hovered item opens its preview. */
-export function hoverPreviewDelay(): number {
-  return performance.now() - hoverPreviewLeftAt < HOVER_SWITCH_MS ? 0 : HOVER_DWELL_MS;
+export function registerPreviewItem(key: string, item: PreviewItem): () => void {
+  previewItems.set(key, item);
+  return () => {
+    if (previewItems.get(key) === item) previewItems.delete(key);
+  };
 }
 
-/** Call when the cursor leaves a dock item. */
-export function onHoverPreviewItemLeave(itemEl: HTMLElement): void {
-  if (itemEl === hoverPreviewItem) {
-    hoverPreviewLeftAt = performance.now();
-  }
-}
-
+/**
+ * Opens (or moves) the preview over a dock item. `stillWanted` is checked after the async window
+ * lookup: the cursor may have moved on meanwhile, and a late trigger must not reopen a card.
+ */
 export async function triggerPreviewWidget(
   itemEl: HTMLElement,
   windows: UserAppWindow[],
   hover = false,
+  stillWanted: () => boolean = () => true,
 ): Promise<void> {
-  hoverPreviewItem = hover ? itemEl : null;
-  hoverPreviewLeftAt = -Infinity;
   const dockSide = settingsState.position;
 
   const origin = await Widget.self.window.outerPosition();
-  if (!itemEl.isConnected || (hover && !itemEl.matches(":hover"))) return;
+  if (!itemEl.isConnected || !stillWanted()) return;
   const elRect = itemEl.getBoundingClientRect();
 
   const toPhysical = (n: number) => Math.round(n * globalThis.devicePixelRatio);
@@ -95,6 +98,23 @@ export async function triggerPreviewWidget(
       break;
   }
 
+  // The dock's state machine closes a poured card (it knows the icons under it). The popup's own
+  // hover dismissal is only a backstop then: anchored on the whole pill, so it never closes the card
+  // while the cursor is still on the dock (anchored on the icon, its bounding box with the wider
+  // card used to cover the neighbours' row and kept the card in the air).
+  let anchorRect = viewRect;
+  if (stage) {
+    const pillEl = itemEl.closest<HTMLElement>(".taskbar");
+    const p = (pillEl ?? itemEl).getBoundingClientRect();
+    // down to the screen edge: the cursor resting at the very bottom is still on the dock
+    anchorRect = {
+      left: origin.x + toPhysical(p.left) - 6,
+      top: Math.min(viewRect.top, origin.y + toPhysical(p.top)),
+      right: origin.x + toPhysical(p.right) + 6,
+      bottom: Math.max(viewRect.bottom, origin.y + toPhysical(globalThis.innerHeight)),
+    };
+  }
+
   return invoke(SeelenCommand.TriggerWidget, {
     payload: {
       id: "@seelen/weg-preview" as WidgetId,
@@ -102,9 +122,10 @@ export async function triggerPreviewWidget(
       alignX,
       alignY,
       source: hover ? TriggerSource.Hover : TriggerSource.Click,
-      anchorRect: viewRect,
+      anchorRect,
       customArgs: {
         hwnds: windows.map((w) => w.id),
+        owner: PREVIEW_OWNER,
         ...(stage && {
           stageAnchorX: stage.anchorX,
           stageWidth: stage.width,

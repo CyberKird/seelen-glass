@@ -202,9 +202,11 @@
   /** Tells the dock where the poured card rests (it keeps the dock up and leaves with it). */
   let reportedCard = "";
   function reportCard(): void {
+    // always names the dock that opened it: every monitor's dock hears this
+    const owner = previewState.owner ?? undefined;
     const card = widget.visible && previewState.stage
-      ? { left: cardLeft, width: container.offsetWidth, height: container.offsetHeight }
-      : null;
+      ? { owner, left: cardLeft, width: container.offsetWidth, height: container.offsetHeight }
+      : { owner, left: 0, width: 0, height: 0 };
     const key = JSON.stringify(card);
     if (key === reportedCard) return;
     reportedCard = key;
@@ -212,8 +214,9 @@
   }
 
   onMount(() => {
-    const unlistenDismiss = listen("weg-preview://dismiss", () => {
-      if (widget.visible) widget.hide();
+    // only the dock that opened the card sends it back (each monitor has its own dock)
+    const unlistenDismiss = listen<string | null>("weg-preview://dismiss", ({ payload }) => {
+      if (widget.visible && (!payload || !previewState.owner || payload === previewState.owner)) widget.hide();
     });
     // the card, not its transparent stage, keeps the hovered popup open
     widget.setHoverArea((win) => {

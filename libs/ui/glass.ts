@@ -272,7 +272,26 @@ export function startLiquidGlass(selector: string): void {
     }
   };
 
-  new MutationObserver(() => {
+  /**
+   * A change inside a glass element (an item's hover class, the toolbar's --pointer-x, the
+   * clock's text) cannot move it or change its look; a size change is seen by the
+   * ResizeObserver. Only changes on a glass element, its ancestors or elsewhere count.
+   */
+  const relevant = (mutation: MutationRecord): boolean => {
+    const target = mutation.target;
+    if (target === parser) return false;
+    if (mutation.type === "childList") {
+      for (const node of Array.from(mutation.addedNodes)) {
+        if (node instanceof Element && (node.matches(selector) || node.querySelector(selector))) return true;
+      }
+    }
+    const el = target instanceof Element ? target : target.parentElement;
+    const glass = el?.parentElement?.closest(selector);
+    return !glass;
+  };
+
+  new MutationObserver((mutations) => {
+    if (!mutations.some(relevant)) return;
     observeTargets();
     schedule();
   }).observe(document.documentElement, {

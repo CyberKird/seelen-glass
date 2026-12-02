@@ -190,6 +190,8 @@
   .weg-item-preview-container {
     margin: 0 !important;
     transform: translateY(0);
+    // own layer from the start (no re-raster stall when the exit starts)
+    will-change: transform;
     --liquid-glass-spring: var(--glass-spring-pour-k);
     transition: transform var(--glass-spring-pour-ms) var(--glass-spring-pour) !important;
 
@@ -201,18 +203,17 @@
   }
 }
 
-// close: back into the pill, quick and without a bounce, the content going with it
+// close: back into the pill on the shared exit (shared.scss), the same curve and length as the dock
+// hiding, so card and dock leave together; the content goes first
 :root[data-widget-hidden] .weg-preview-stage[data-poured] .weg-item-preview-container {
-  // a little past the joint: the spring's tail would otherwise leave a hairline of
-  // glass on the pill for ~100 ms
+  // a little past the joint, so no hairline of glass stays on the pill
   transform: translateY(110%);
-  --liquid-glass-spring: var(--glass-spring-sink-k);
-  transition: transform var(--glass-spring-sink-ms) var(--glass-spring-sink) !important;
+  transition: transform var(--glass-exit-ms) var(--glass-exit) !important;
 
   // gone before the glass and the webview can drift a frame apart
   > * {
     opacity: 0;
-    transition: opacity 50ms linear !important;
+    transition: opacity 40ms linear !important;
   }
 }
 

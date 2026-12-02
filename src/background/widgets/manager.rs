@@ -1,7 +1,4 @@
-use std::sync::{
-    LazyLock,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::LazyLock;
 
 use seelen_core::{
     resource::WidgetId,
@@ -22,7 +19,6 @@ use crate::{
 };
 
 pub static WIDGET_MANAGER: LazyLock<WidgetManager> = LazyLock::new(WidgetManager::create);
-pub static GAME_MODE_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 pub struct WidgetManager {
     /// group of widgets instances by widget resource id
@@ -70,15 +66,20 @@ impl WidgetManager {
         });
     }
 
+    /// Game mode frees the widgets nobody is looking at. The shell (toolbar, dock,
+    /// wallpaper, warm popups) is never torn down: game mode is system wide, so
+    /// destroying it blanked every monitor, not only the one with the game, and
+    /// rebuilding it took over a second after leaving the game. Hiding the shell
+    /// under a fullscreen window is done per monitor by the widgets themselves.
     pub fn suspend_all(&self) {
-        GAME_MODE_ACTIVE.store(true, Ordering::Release);
         self.deployments.for_each(|(_, deploy)| {
-            deploy.pods.clear();
+            if deploy.definition.lazy {
+                deploy.pods.retain(|(_, pod)| pod.is_visible());
+            }
         });
     }
 
     pub fn resume_all(&self) -> Result<()> {
-        GAME_MODE_ACTIVE.store(false, Ordering::Release);
         self.reconcile()
     }
 
@@ -112,7 +113,7 @@ impl WidgetManager {
         std::thread::spawn(|| {
             fn reconcile(deployment: &WidgetDeployment) {
                 deployment.reconcile();
-                if !deployment.definition.lazy && !GAME_MODE_ACTIVE.load(Ordering::Acquire) {
+                if !deployment.definition.lazy {
                     deployment.start_all_webviews();
                 }
             }

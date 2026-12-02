@@ -169,10 +169,16 @@
   });
 </script>
 
+<!-- like the native volume flyout, it stays while the pointer rests on it -->
 <div
   class="flyout"
+  role="status"
   data-placement={ConfigState.config.placement}
   data-showing={RendererState.showing}
+  onpointerenter={() => hideWithDelay.cancel()}
+  onpointerleave={() => {
+    if (RendererState.showing) hideWithDelay();
+  }}
 >
   {#if lastChanged === "notification" && notification}
     <Notification {notification} />

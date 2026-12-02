@@ -19,6 +19,8 @@ cbuffer Frame : register(b0)
     float2 regionSize;     // backdrop texture size in px
     float shapeCount;
     float time;
+    float2 surfaceOffset;  // where the render target's top-left is in the surface (px)
+    float2 framePad;
     float4 rects[MAX_SHAPES];   // x, y, w, h in surface px
     float4 geo[MAX_SHAPES];     // radius, bevel, refraction, dispersion
     float4 look[MAX_SHAPES];    // frost, light, light angle (rad), opacity
@@ -229,7 +231,7 @@ float3 screenBlend(float3 c, float a) { return 1.0 - (1.0 - c) * (1.0 - saturate
 
 float4 ps_glass(VSOut i) : SV_Target
 {
-    float2 p = i.pos.xy;   // surface px, pixel centres
+    float2 p = i.pos.xy + surfaceOffset;   // surface px, pixel centres
     float4 outColor = 0;
 #if DEBUG_BG
     float4 under = float4(testScene(windowOrigin + p), 1.0);

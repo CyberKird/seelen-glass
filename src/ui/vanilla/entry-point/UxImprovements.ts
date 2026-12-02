@@ -169,6 +169,18 @@ document.addEventListener(
   true,
 );
 
+// Native tooltips go away on press or scroll and only come back after the pointer leaves and
+// enters again; otherwise a pending one pops up over the popup the click just opened.
+function dismissTooltipOnInteraction(e: Event) {
+  const target = e.target;
+  if (target instanceof HTMLInputElement && target.type === "range" && target.dataset.skin) {
+    return; // sliders show their live value while dragged
+  }
+  hideTooltip();
+}
+document.addEventListener("pointerdown", dismissTooltipOnInteraction, true);
+document.addEventListener("wheel", dismissTooltipOnInteraction, { capture: true, passive: true });
+
 // UX for sliders
 
 document.addEventListener(

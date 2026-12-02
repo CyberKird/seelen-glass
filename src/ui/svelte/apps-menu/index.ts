@@ -18,6 +18,7 @@ widget.onTrigger(async (args) => {
     widget.hide();
   } else {
     onTriggered(args.desiredPosition);
+    widget.announceOpened();
   }
 });
 

@@ -5,6 +5,7 @@
   import { createSortable } from "@dnd-kit/svelte/sortable";
   import { MissingIcon } from "libs/ui/svelte/components/Icon";
   import Icon from "libs/ui/svelte/components/Icon/Icon.svelte";
+  import { toneOf } from "libs/ui/svelte/components/Icon/iconTone.ts";
 
   interface Props {
     item: SysTrayIcon;
@@ -104,6 +105,7 @@
             class="system-tray-item-icon"
             src={convertFileSrc(item.iconPath) + `?hash=${item.iconImageHash || "null"}`}
             alt=""
+            use:toneOf={convertFileSrc(item.iconPath) + `?hash=${item.iconImageHash || "null"}`}
           />
         {/if}
       {:else}

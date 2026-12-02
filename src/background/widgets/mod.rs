@@ -17,7 +17,7 @@ use std::{
 };
 
 use seelen_core::{
-    Rect,
+    Point, Rect,
     handlers::SeelenEvent,
     resource::ResourceId,
     state::{
@@ -226,6 +226,14 @@ impl crate::tauri_handlers::Handlers {
         payload.instance_id = Some(menu.identifier);
         payload.align_x = menu.align_x;
         payload.align_y = menu.align_y;
+        // A menu may carry `meta.anchor` ({ x, y } physical px): it opens at that point instead of
+        // the cursor, e.g. a dock menu resting on the dock's edge right over the clicked icon.
+        if let Some(anchor) = menu.meta.as_ref().and_then(|m| m.0.get("anchor")) {
+            let axis = |k: &str| anchor.get(k).and_then(|v| v.as_f64()).map(|v| v.round() as i32);
+            if let (Some(x), Some(y)) = (axis("x"), axis("y")) {
+                payload.desired_position = Some(Point::new(x, y));
+            }
+        }
 
         payload.add_custom_arg("menu", serde_json::to_value(menu)?);
         payload.add_custom_arg("owner", serde_json::to_value(&owner.raw)?);

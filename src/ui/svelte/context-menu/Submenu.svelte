@@ -10,6 +10,13 @@
 
   let { item }: SubmenuProps = $props();
 
+  // a submenu opens at the cursor: it must not inherit the anchor its parent was poured from
+  function withoutAnchor(meta: unknown): unknown {
+    if (!meta || typeof meta !== "object" || Array.isArray(meta) || !("anchor" in meta)) return meta;
+    const { anchor: _anchor, ...rest } = meta as Record<string, unknown>;
+    return rest;
+  }
+
   function handleClick() {
     invoke(SeelenCommand.TriggerContextMenu, {
       menu: {
@@ -17,7 +24,7 @@
         items: item.items,
         alignX: Alignment.Start,
         alignY: state.data?.alignY,
-        meta: state.data?.meta,
+        meta: withoutAnchor(state.data?.meta),
       },
       forwardTo: state.forwardTo || state.owner,
     });

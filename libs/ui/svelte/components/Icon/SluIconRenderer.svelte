@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { ClassValue } from "svelte/elements";
   import type { IconState } from "./common.svelte.ts";
+  import { toneOf } from "./iconTone.ts";
 
   interface Props {
     state: IconState;
@@ -16,6 +17,7 @@
   {...rest}
   class={["slu-icon-outer", className]}
   data-shape={state.isAproximatelySquare ? "square" : "unknown"}
+  use:toneOf={state.src}
 >
   <img src={state.src || ""} alt="" loading={lazy ? "lazy" : "eager"} draggable="false" />
   {#if state.mask}

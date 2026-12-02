@@ -3,6 +3,7 @@ import { mount } from "svelte";
 import App from "./App.svelte";
 import { startLiquidGlass } from "libs/ui/glass.ts";
 import { Widget } from "@seelen-ui/lib";
+import { publishBarEdge } from "./barEdge.ts";
 
 import "./styles/variables.css";
 import "@seelen-ui/lib/styles/reset.css";
@@ -15,6 +16,7 @@ mount(App, {
 });
 
 startLiquidGlass(".ft-bar");
+publishBarEdge(".ft-bar");
 
 // Where the pointer is over a clickable item (0..1 across it), for the theme's hover lens that
 // leans toward the pointer. One listener, it only runs while the pointer is over the bar.

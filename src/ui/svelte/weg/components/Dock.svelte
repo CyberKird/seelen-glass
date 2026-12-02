@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { invoke, SeelenCommand } from "@seelen-ui/lib";
+  import { triggerDockMenu } from "../dockMenu.anchor.ts";
   import { SeelenWegMode, WegPinnedItemsVisibility } from "@seelen-ui/lib/types";
   import { DragDropProvider, DragOverlay } from "@dnd-kit/svelte";
   import { move } from "@dnd-kit/helpers";
@@ -62,13 +62,8 @@
   });
 
   function onContextMenu(e: MouseEvent) {
-    const alignX = settingsState.popupAlignX;
-    const alignY = settingsState.popupAlignY;
     const cursor = { x: e.clientX, y: e.clientY };
-    invoke(SeelenCommand.TriggerContextMenu, {
-      menu: { ...getSeelenWegMenu($t, cursor), alignX, alignY },
-      forwardTo: null,
-    });
+    triggerDockMenu(getSeelenWegMenu($t, cursor), null, e.clientX);
   }
 
   function handleDragOver(event: any) {

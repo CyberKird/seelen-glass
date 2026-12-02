@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { invoke, SeelenCommand } from "@seelen-ui/lib";
+  import { triggerDockMenu } from "../../dockMenu.anchor.ts";
   import { FileIcon, Icon, SpecificIcon } from "libs/ui/svelte/components/Icon/index.ts";
   import { convertFileSrc, invoke as tauriInvoke } from "@tauri-apps/api/core";
   import { t } from "../../i18n/index.ts";
@@ -40,12 +40,7 @@
 
   function onContextMenu(e: MouseEvent) {
     e.stopPropagation();
-    const alignX = settingsState.popupAlignX;
-    const alignY = settingsState.popupAlignY;
-    invoke(SeelenCommand.TriggerContextMenu, {
-      menu: { ...getMenuForItem($t, item), alignX, alignY },
-      forwardTo: null,
-    });
+    triggerDockMenu(getMenuForItem($t, item), e.currentTarget as HTMLElement);
   }
 
   function onClickBtn(cmd: string) {

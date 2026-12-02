@@ -40,9 +40,12 @@ export interface PreviewStage {
   right: number;
 }
 let stage = $state<PreviewStage | null>(null);
+/** the dock (widget label) that opened the card: only it may send the card back */
+let owner: string | null = null;
 
 Widget.self.onTrigger(({ customArgs }) => {
   hwnds = (customArgs?.hwnds as string[]) ?? [];
+  owner = typeof customArgs?.owner === "string" ? customArgs.owner : null;
   const anchorX = Number(customArgs?.stageAnchorX);
   const width = Number(customArgs?.stageWidth);
   const left = Number(customArgs?.stageLeft);
@@ -89,6 +92,10 @@ class PreviewState {
 
   get stage(): PreviewStage | null {
     return stage;
+  }
+
+  get owner(): string | null {
+    return owner;
   }
 
   get currentInteractables(): UserAppWindow[] {

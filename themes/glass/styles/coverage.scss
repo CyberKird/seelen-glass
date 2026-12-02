@@ -118,6 +118,16 @@
   }
 }
 
+// native Alt+Tab is gone the moment Alt is released: a running card transition
+// (the selection ring moving) or the default page fade must not hold the window
+// on screen while it ends
+:root[data-widget-hidden]:has(.task-switcher-monitor),
+:root[data-widget-hidden] .task-switcher,
+:root[data-widget-hidden] .task-switcher * {
+  transition: none !important;
+  animation: none !important;
+}
+
 :root[data-liquid-glass] .task-switcher {
   background-color: transparent;
   border-color: transparent;

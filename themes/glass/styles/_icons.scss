@@ -1,33 +1,86 @@
 // App icons on clear glass: the glass shows whatever is behind it, so an icon
 // can land on its own colour (a black tile over a dark window, a white page
-// over a bright one) and lose its outline. Every app icon gets a rim that
-// follows its silhouette: a hairline of light and a hairline of shade, about
-// one device pixel each, plus a faint contact shadow. Whatever the scene, one
-// of the two lines separates the icon; on colourful icons they disappear into
-// the edge. Static filter, rasterised once per icon (no animation, no blur
-// radius worth the name).
+// over a bright one) and lose its outline.
+//
+// The shell measures the tone of every icon's outline once (data-tone on the
+// icon, libs/ui iconTone.ts) and the icon gets a rim of the OPPOSITE tone:
+// about one device pixel of light around dark icons (it reads as the lit edge
+// of a glass piece) and of shade around light ones (a crisp contact line), so
+// the outline holds against any scene, light or dark scheme. Icons whose tone
+// is not known yet keep a neutral hairline pair. Static filters, rasterised
+// once per icon: nothing animates them.
+
+// a rim of one colour: four crisp offsets make an even line one device pixel
+// wide, a faint glow of the same colour softens its outer edge, and a small
+// contact shadow seats the icon on the glass
+@function icon-ring($c) {
+  @return drop-shadow(var(--icon-ring-w) 0 0 $c) drop-shadow(calc(-1 * var(--icon-ring-w)) 0 0 $c)
+    drop-shadow(0 var(--icon-ring-w) 0 $c) drop-shadow(0 calc(-1 * var(--icon-ring-w)) 0 $c)
+    drop-shadow(0 0 1.5px var(--icon-ring-glow, transparent)) drop-shadow(0 1px 2px rgb(0 0 0 / 0.28));
+}
+
 :root {
-  // light scheme: the glass leans light, the shade line carries the edge
+  // neutral rim (tone unknown): a hairline of light and one of shade
   --icon-rim-light: light-dark(rgb(255 255 255 / 0.7), rgb(255 255 255 / 0.8));
   --icon-rim-shade: light-dark(rgb(0 0 0 / 0.45), rgb(0 0 0 / 0.38));
   --icon-rim-contact: light-dark(rgb(0 0 0 / 0.16), rgb(0 0 0 / 0.32));
   --icon-rim: drop-shadow(0 0 0.5px var(--icon-rim-light)) drop-shadow(0 0 0.5px var(--icon-rim-shade))
     drop-shadow(0 1px 1.5px var(--icon-rim-contact));
+  // one device pixel at the usual scales (150% here)
+  --icon-ring-w: 0.67px;
+}
+
+@media (resolution < 1.25dppx) {
+  :root {
+    --icon-ring-w: 1px;
+  }
+}
+
+@media (resolution >= 1.75dppx) {
+  :root {
+    --icon-ring-w: 0.5px;
+  }
+}
+
+// dark outline: lit rim
+[data-tone="dark"] {
+  --icon-ring-glow: rgb(255 255 255 / 0.22);
+  --icon-rim: #{icon-ring(rgb(255 255 255 / 0.9))};
+}
+
+// light outline: shade rim
+[data-tone="light"] {
+  --icon-ring-glow: rgb(0 0 0 / 0.18);
+  --icon-rim: #{icon-ring(rgb(0 0 0 / 0.8))};
 }
 
 // app icons everywhere except the top bar, whose glyphs keep their own halo
-// (toolbar.scss) and are too small for a double line
+// (toolbar.scss)
 .weg-item .slu-icon-outer,
 .weg-item:hover .slu-icon-outer,
 .weg-item:active .slu-icon-outer,
 .app .app-icon,
 .folder .folder-grid .slu-icon-outer,
 .task .task-icon,
-.slu-std-popover .slu-icon-outer {
+.slu-std-popover .slu-icon-outer,
+.system-tray-item-icon:not(.system-tray-item-icon-glyph) {
   filter: var(--icon-rim) !important;
 }
 
 // the apps menu icons already had a soft lift on the image: the rim replaces it
 .app .app-icon img {
   filter: none !important;
+}
+
+// Tray icons drawn as one colour (white glyphs meant for a dark taskbar, black
+// ones for a light one) sit on a panel whose tone follows the scheme: they are
+// recoloured to the panel ink instead, like the glyph-style tray entries.
+.system-tray-item-icon[data-mono] {
+  filter: brightness(0) opacity(0.86) !important;
+}
+
+@media (prefers-color-scheme: dark) {
+  .system-tray-item-icon[data-mono] {
+    filter: brightness(0) invert(1) opacity(0.92) !important;
+  }
 }

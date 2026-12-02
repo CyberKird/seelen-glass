@@ -21,6 +21,12 @@ import { WidgetBasics } from "./abstractions/mod.ts";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { OPTIMISTIC_FRAME } from "./abstractions/3_autosize.ts";
 import { HoverDismissal } from "./hover.ts";
+import { emit, listen } from "@tauri-apps/api/event";
+
+/** Broadcast when a shell surface opens, so the one open before it closes at once (no two flyouts). */
+const POPUP_OPENED_EVENT = "seelen-glass://popup-opened";
+const CONTEXT_MENU_WIDGET_ID = "@seelen/context-menu";
+const WEG_PREVIEW_WIDGET_ID = "@seelen/weg-preview";
 
 interface WidgetInternalState {
   initialized: boolean;
@@ -123,6 +129,35 @@ export class Widget extends WidgetBasics {
       if (!visible) hoverDismissal.stop();
     });
 
+    // A context menu opened from inside a flyout (tray icon right click) must not close it.
+    const isContextMenu = this.def.id === CONTEXT_MENU_WIDGET_ID;
+
+    // The window is a little larger than the flyout drawn in it (room for the pour and the
+    // shadow). A press on that empty margin is a press outside the flyout: dismiss, as natively,
+    // instead of swallowing it. The dock preview manages its own full-monitor stage.
+    if (this.def.id !== WEG_PREVIEW_WIDGET_ID) {
+      globalThis.addEventListener(
+        "pointerdown",
+        (e) => {
+          const target = e.target;
+          const doc = globalThis.document;
+          const isEmpty = target === doc.documentElement || target === doc.body ||
+            (target instanceof Element && target.id === "root");
+          if (isEmpty && this.visible) {
+            void this.hide();
+          }
+        },
+        true,
+      );
+    }
+
+    // Native flyouts and menus close on Esc (a control that handles Esc itself prevents it).
+    globalThis.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !e.defaultPrevented && this.visible) {
+        void this.hide();
+      }
+    });
+
     this.onTrigger(async ({ desiredPosition, alignX, alignY, source, anchorRect }) => {
       const hover = source === TriggerSource.Hover;
       // Hovering again (e.g. another anchor) updates the popup instead of closing it.
@@ -159,6 +194,9 @@ export class Widget extends WidgetBasics {
         hoverDismissal.start(anchorRect ?? null);
       } else {
         hoverDismissal.stop();
+        if (!isContextMenu) {
+          this.announceOpened();
+        }
         await this.focus();
       }
 
@@ -174,8 +212,23 @@ export class Widget extends WidgetBasics {
     });
   }
 
+  /**
+   * Tells the other shell surfaces (flyouts, apps menu) that this one just opened, so they close
+   * at once instead of waiting for the focus-loss debounce: switching surfaces swaps them, never
+   * two open together.
+   */
+  public announceOpened(): void {
+    void emit(POPUP_OPENED_EVENT, this.windowId);
+  }
+
   private hideOnFocusLoss(): void {
     let wasFocused = false;
+
+    void listen<string>(POPUP_OPENED_EVENT, (e) => {
+      if (e.payload !== this.windowId && this.visible) {
+        void this.hide();
+      }
+    });
 
     const hideDelayed = debounce(() => {
       this.hide();

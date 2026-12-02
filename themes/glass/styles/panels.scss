@@ -778,3 +778,44 @@
     transition: none !important;
   }
 }
+
+// ------------------------------------------------------------------ poured from the dock
+// The mirror of the bar: a menu opened from a bottom dock (data-poured: it was
+// given the dock edge over the clicked icon as its anchor, "End" = it stands
+// on that point) rests on the pill's top edge, so the engine melts it into the
+// dock. It rises out of the pill on the pour spring, with the overshoot room
+// above it, and sinks back into the pill on close. Menus opened at the cursor
+// (no anchor) keep the plain fade.
+:root[data-popup-align-y="End"]:has(.slu-std-popover[data-poured]) {
+  opacity: 1 !important;
+  transition: none !important;
+
+  .slu-std-popover[data-poured] {
+    margin-bottom: 0 !important;
+    // room above the menu for the overshoot of the spring (the window ends there)
+    margin-top: 30px !important;
+    transform: translateY(0);
+    --liquid-glass-spring: var(--glass-spring-pour-k);
+    transition: transform var(--glass-spring-pour-ms) var(--glass-spring-pour) !important;
+
+    > * {
+      opacity: 1;
+      transition: opacity 150ms ease-out 30ms !important;
+    }
+  }
+
+  &[data-widget-hidden] .slu-std-popover[data-poured] {
+    transform: translateY(100%);
+    --liquid-glass-spring: var(--glass-spring-tuck-k);
+    transition: transform var(--glass-spring-tuck-ms) var(--glass-spring-tuck) !important;
+
+    > * {
+      opacity: 0;
+      transition: opacity var(--glass-spring-tuck-ms) cubic-bezier(0.7, 0, 1, 1) !important;
+    }
+  }
+
+  &[data-popup-instant] * {
+    transition: none !important;
+  }
+}

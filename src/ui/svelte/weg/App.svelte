@@ -18,13 +18,17 @@
   );
 
   const showWidget = $derived(!topWindowIsFullscreen || focusedIsAppsMenu);
-  const setWidgetVisibility = debounce((value: boolean) => {
+  // Coming back from a fullscreen app must be instant; only hiding waits a moment, so a
+  // window that is fullscreen for a split second (a game starting) does not blink the shell.
+  const hideWidget = debounce(() => Widget.self.hide(), 100);
+  function setWidgetVisibility(value: boolean) {
     if (value) {
+      hideWidget.cancel();
       Widget.self.show();
     } else {
-      Widget.self.hide();
+      hideWidget();
     }
-  }, 100);
+  }
 
   $effect(() => {
     if (settingsState.isReady) {

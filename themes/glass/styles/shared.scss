@@ -121,6 +121,11 @@ input[type="search"]::-webkit-search-cancel-button:hover {
   --glass-spring-sheet: linear(0, 0.0161, 0.058, 0.1179, 0.1891, 0.2666, 0.3464, 0.4254, 0.5014, 0.5728, 0.6387, 0.6985, 0.752, 0.7991, 0.8401, 0.8753, 0.9052, 0.9302, 0.9508, 0.9675, 0.9809, 0.9914, 0.9994, 1.0054, 1.0096, 1.0124, 1.0142, 1.015, 1.0152, 1.0148, 1.0141, 1.0131, 1.012, 1.0109, 1.0096, 1.0085, 1.0073, 1.0062, 1.0053, 1.0044, 1);
   --glass-spring-sheet-ms: 380ms;
   --glass-spring-sheet-k: 19.843 0.8;
+  // exit: hover UI that goes away (dock auto-hide, the poured preview card) accelerates out and is
+  // gone in a blink, no spring: leaving has to feel as instant as the native taskbar, next to the
+  // springy show. Not a spring on purpose: the glass engine replays this bezier as it is.
+  --glass-exit: cubic-bezier(0.4, 0, 1, 1);
+  --glass-exit-ms: 90ms;
 }
 
 // ------------------------------------------------------------------ icons

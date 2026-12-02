@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { triggerDockMenu } from "../../dockMenu.anchor.ts";
   import { invoke, SeelenCommand } from "@seelen-ui/lib";
   import { type UserAppWindow, WegMiddleClickAction, WindowAttention } from "@seelen-ui/lib/types";
   import { FileIcon } from "libs/ui/svelte/components/Icon/index.ts";
@@ -7,11 +8,11 @@
   import { settingsState } from "../../state/settings.svelte.ts";
   import { focused, windowsState } from "../../state/windows.svelte.ts";
   import { getUserApplicationContextMenu, launchItem } from "../../appMenu.ts";
-  import { hoverPreviewDelay, onHoverPreviewItemLeave, triggerPreviewWidget } from "../../previewWidget.ts";
+  import { registerPreviewItem } from "../../previewWidget.ts";
+  import { previewClick, previewPress } from "../../state/previewHover.svelte.ts";
   import { CssHandled } from "libs/ui/svelte/utils/animations.ts";
   import { getBadge } from "../../state/badge.svelte.ts";
   import Icon from "libs/ui/svelte/components/Icon/Icon.svelte";
-  import { onDestroy } from "svelte";
 
   interface Props {
     item: AppOrFileWegItem;
@@ -34,29 +35,24 @@
   );
 
   let itemEl: HTMLDivElement | null = $state(null);
-  let hoverTimer: ReturnType<typeof setTimeout> | undefined;
-  function cancelHover() {
-    clearTimeout(hoverTimer);
+  // The preview follows the cursor through the dock's hover state machine (previewHover.ts), from
+  // the real cursor against this element's rectangle: no pointerenter/leave timers here.
+  $effect(() => {
+    const el = itemEl;
+    if (!el) return;
+    return registerPreviewItem(item.id, { el, windows: () => windows });
+  });
+
+  function onPointerDown(e: PointerEvent) {
+    // a click on an app with several windows opens its card (onClick); any other press closes it
+    if (e.button === 0 && windows.length > 1) return;
+    previewPress(item.id);
   }
-  function onPointerEnter(e: PointerEvent) {
-    cancelHover();
-    if (e.pointerType !== "mouse" || windows.length === 0 || e.buttons !== 0) return;
-    hoverTimer = setTimeout(() => {
-      if (itemEl && windows.length > 0) triggerPreviewWidget(itemEl, windows, true).catch(console.error);
-    }, hoverPreviewDelay());
-  }
-  function onPointerLeave() {
-    cancelHover();
-    if (itemEl) onHoverPreviewItemLeave(itemEl);
-  }
-  onDestroy(cancelHover);
 
   function onClick() {
-    cancelHover();
     if (windows.length > 1) {
-      // opened like a hover preview, so it also closes when the cursor leaves it and its anchor
-      // (a click-opened one used to stay until the user clicked somewhere else)
-      triggerPreviewWidget(itemEl!, windows, true).catch(console.error);
+      // a click-opened card is a hover card too: it follows the cursor like any other
+      previewClick(item.id);
       return;
     }
 
@@ -83,12 +79,7 @@
 
   function onContextMenu(e: MouseEvent) {
     e.stopPropagation();
-    const alignX = settingsState.popupAlignX;
-    const alignY = settingsState.popupAlignY;
-    invoke(SeelenCommand.TriggerContextMenu, {
-      menu: { ...getUserApplicationContextMenu($t, item, windows), alignX, alignY },
-      forwardTo: null,
-    });
+    triggerDockMenu(getUserApplicationContextMenu($t, item, windows), e.currentTarget as HTMLElement);
   }
 </script>
 
@@ -97,9 +88,7 @@
   role="menu"
   tabindex="0"
   class="weg-item-overlay"
-  onpointerenter={onPointerEnter}
-  onpointerleave={onPointerLeave}
-  onpointerdown={cancelHover}
+  onpointerdown={onPointerDown}
 >
   <div
     role="menuitem"

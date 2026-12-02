@@ -186,9 +186,32 @@ body,
   transition: transform var(--glass-spring-rise-ms) var(--glass-spring-rise) !important;
 }
 
-#root:not(:hover):has(.taskbar.hidden) {
-  --liquid-glass-spring: var(--glass-spring-sink-k);
-  transition: transform var(--glass-spring-sink-ms) var(--glass-spring-sink) !important;
+#root {
+  // its own layer from the start: promoting it when the hide starts re-rasters the whole dock and
+  // costs a frame stall right at the exit
+  will-change: transform;
+}
+
+// Hiding: the shared exit (shared.scss), the same curve and length as the preview card leaving, so
+// both start and finish in the same frames.
+#root:has(.taskbar.hidden) {
+  transition: transform var(--glass-exit-ms) var(--glass-exit) !important;
+}
+
+// The dock hides from the real cursor (weg state machine), so `.hidden` is the truth. The structural
+// rule also waits for `:hover` to clear, which Chromium does late (or not at all) for a pointer that
+// flicked onto another window: the dock lingered after its card had gone.
+#root:has(.taskbar.hidden.bottom) {
+  transform: translate(0, var(--dock-size)) !important;
+}
+#root:has(.taskbar.hidden.top) {
+  transform: translate(0, calc(var(--dock-size) * -1)) !important;
+}
+#root:has(.taskbar.hidden.left) {
+  transform: translate(calc(var(--dock-size) * -1), 0) !important;
+}
+#root:has(.taskbar.hidden.right) {
+  transform: translate(var(--dock-size), 0) !important;
 }
 
 // ------------------------------------------------------------------ liquid hover

@@ -1,4 +1,6 @@
-import { HideMode, WegAttentionReveal, WindowAttention } from "@seelen-ui/lib/types";
+import { HideMode, SeelenWegSide, WegAttentionReveal, WindowAttention } from "@seelen-ui/lib/types";
+import { classifyCursor, type CursorRegion, type DockGeometry } from "../previewHover.ts";
+import { PREVIEW_OWNER, previewItems } from "../previewWidget.ts";
 import { mousePos, virtualDesktops } from "./getters.svelte.ts";
 import { settingsState } from "./settings.svelte.ts";
 import { systemState } from "./system.svelte.ts";
@@ -11,9 +13,16 @@ import { emit, listen } from "@tauri-apps/api/event";
  * pill's top edge), reported by the preview itself when it opens, glides or closes. The card is an
  * extension of the pill: the cursor on it keeps the dock up, and the dock never leaves without it.
  */
-let _previewCard = $state<{ left: number; width: number; height: number } | null>(null);
-listen<{ left: number; width: number; height: number } | null>("weg-preview://card", ({ payload }) => {
-  _previewCard = payload && payload.width > 0 && payload.height > 0 ? payload : null;
+export interface PreviewCardReport {
+  owner?: string;
+  left: number;
+  width: number;
+  height: number;
+}
+let _previewCard = $state<PreviewCardReport | null>(null);
+listen<PreviewCardReport | null>("weg-preview://card", ({ payload }) => {
+  // another monitor's dock opened it: not on this pill
+  _previewCard = payload && payload.owner === PREVIEW_OWNER && payload.width > 0 && payload.height > 0 ? payload : null;
 }).catch(console.error);
 
 const isSwitchingWorkspace = $derived(virtualDesktops.value.switching);
@@ -22,36 +31,85 @@ const isSwitchingWorkspace = $derived(virtualDesktops.value.switching);
 const NEAR_DOCK_MARGIN = 72;
 
 /**
- * Cursor position against the dock, from the global cursor (physical px). The webview's own
- * `:hover` is not reliable for this: Chromium does not recompute it for a cursor that stopped while
- * the dock was still sliding in, so the dock used to retract under a resting pointer.
+ * The dock as the cursor sees it (physical screen px): pill, apps and the poured card. The pill's
+ * horizontal extent and the apps come from the real layout; the vertical band is the hitbox strip
+ * (it does not move with the auto-hide slide).
  */
-const _cursorVsDock = $derived.by(() => {
+function dockGeometry(): DockGeometry | null {
   const { hitboxRect: r, webviewRect: w } = settingsState.widgetRect;
+  const pill = globalThis.document?.querySelector(".taskbar")?.getBoundingClientRect();
+  if (!pill) return null;
+  const s = globalThis.devicePixelRatio || 1;
+  const across = settingsState.position === SeelenWegSide.Bottom || settingsState.position === SeelenWegSide.Top;
+  const box = across
+    ? { left: w.left + pill.left * s - 6, right: w.left + pill.right * s + 6, top: r.top - 6, bottom: r.bottom + 2 }
+    : { left: r.left - 6, right: r.right + 6, top: w.top + pill.top * s - 6, bottom: w.top + pill.bottom * s + 6 };
+
+  const items: DockGeometry["items"] = [];
+  for (const [key, item] of previewItems) {
+    if (!item.el.isConnected) continue;
+    const e = item.el.getBoundingClientRect();
+    if (e.width === 0 && e.height === 0) continue;
+    items.push({
+      key,
+      windows: item.windows().length > 0,
+      box: across
+        ? { left: w.left + e.left * s, right: w.left + e.right * s, top: box.top, bottom: box.bottom }
+        : { left: box.left, right: box.right, top: w.top + e.top * s, bottom: w.top + e.bottom * s },
+    });
+  }
+
+  let card: DockGeometry["card"] = null;
+  if (_previewCard) {
+    const bottom = w.top + pill.top * s;
+    card = {
+      left: w.left + _previewCard.left * s - 4,
+      right: w.left + (_previewCard.left + _previewCard.width) * s + 4,
+      top: bottom - _previewCard.height * s - 4,
+      bottom: bottom + 2,
+    };
+  }
+  return { pill: box, items, card, cardTracked: settingsState.position === SeelenWegSide.Bottom };
+}
+
+/**
+ * Where the cursor is against the dock, from the global cursor. The webview's own `:hover` is not
+ * reliable for this: Chromium does not recompute it for a cursor that stopped while the dock was
+ * still sliding in, so the dock used to retract under a resting pointer. One value drives both the
+ * dock hiding and the preview card, so they leave on the same sample.
+ */
+const _cursorRegion = $derived.by<CursorRegion>(() => {
+  const { x, y } = mousePos.value;
+  const g = dockGeometry();
+  return g ? classifyCursor(x, y, g) : { kind: "outside" };
+});
+
+const _mouseNearDock = $derived.by(() => {
+  const { hitboxRect: r } = settingsState.widgetRect;
   const { x, y } = mousePos.value;
   const near = NEAR_DOCK_MARGIN;
-  const nearBox = x >= r.left - near && x <= r.right + near && y >= r.top - near && y <= r.bottom + near;
-
-  // the pill itself: its horizontal extent comes from the real layout (vertical position does not
-  // depend on the slide, the hitbox strip is where it sits)
-  const pill = globalThis.document?.querySelector(".taskbar")?.getBoundingClientRect();
-  const scale = globalThis.devicePixelRatio || 1;
-  let onPill = false;
-  if (pill) {
-    const left = w.left + pill.left * scale - 6;
-    const right = w.left + pill.right * scale + 6;
-    onPill = x >= left && x <= right && y >= r.top - 6 && y <= r.bottom + 2;
-    const card = _previewCard;
-    if (card && !onPill) {
-      const bottom = w.top + pill.top * scale;
-      onPill = x >= w.left + card.left * scale - 4 && x <= w.left + (card.left + card.width) * scale + 4 &&
-        y >= bottom - card.height * scale - 4 && y <= bottom + 2;
-    }
-  }
-  return { near: nearBox, onPill };
+  return x >= r.left - near && x <= r.right + near && y >= r.top - near && y <= r.bottom + near;
 });
-const _mouseNearDock = $derived(_cursorVsDock.near);
-const _mouseOnDock = $derived(_cursorVsDock.onPill);
+const _mouseOnDock = $derived(_cursorRegion.kind !== "outside" && _cursorRegion.kind !== "away");
+
+export const cursorRegion = {
+  get value(): CursorRegion {
+    return _cursorRegion;
+  },
+};
+
+/** Set while the dock asked for a card that may not have reported itself yet. */
+let _previewRequested = false;
+export function notePreviewRequested(requested: boolean): void {
+  _previewRequested = requested;
+}
+
+/** Sends the poured card back (no-op when none is out or on its way). */
+export function dismissPreviewCard(): void {
+  if (!_previewCard && !_previewRequested) return;
+  _previewRequested = false;
+  emit("weg-preview://dismiss", PREVIEW_OWNER).catch(console.error);
+}
 
 /** the cursor has been on the dock since it last hid: leaving it hides at once */
 let _enteredDock = $state(false);
@@ -143,11 +201,15 @@ $effect.root(() => {
     if (hidden) {
       // grace only while still approaching; after being on the dock, leaving hides at once
       const grace = _mouseNearDock && !_enteredDock ? delayToHide : 0;
-      timeout = setTimeout(() => {
+      const hideNow = () => {
+        if (_hiddenByAutohide) return;
+        // the poured card goes back with the dock in the same task, not one dismissal later
+        dismissPreviewCard();
         _hiddenByAutohide = true;
-        // the poured card goes back with the dock in the same frame, not one dismissal later
-        if (_previewCard) emit("weg-preview://dismiss").catch(console.error);
-      }, grace);
+      };
+      // leaving the dock: on this very cursor sample, the same one that sends the card back
+      if (grace === 0) hideNow();
+      else timeout = setTimeout(hideNow, grace);
     } else {
       if (flush) {
         _hiddenByAutohide = false;

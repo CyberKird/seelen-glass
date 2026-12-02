@@ -48,7 +48,8 @@ pub fn override_path() -> Option<std::path::PathBuf> {
 fn shader_source() -> String {
     override_path()
         .and_then(|path| std::fs::read_to_string(path).ok())
-        .filter(|source| source.contains("ps_glass"))
+        // an override written for an older constant layout would read garbage: ignore it
+        .filter(|source| source.contains("ps_glass") && source.contains("surfaceOffset"))
         .unwrap_or_else(|| SHADER_SOURCE.to_owned())
 }
 pub const MAX_SHAPES: usize = 8;
@@ -61,6 +62,9 @@ pub struct FrameConstants {
     pub region_size: [f32; 2],
     pub shape_count: f32,
     pub time: f32,
+    /// where the swap chain's top-left pixel is in the plate window (surface px)
+    pub surface_offset: [f32; 2],
+    pub pad: [f32; 2],
     pub rects: [[f32; 4]; MAX_SHAPES],
     pub geo: [[f32; 4]; MAX_SHAPES],
     pub look: [[f32; 4]; MAX_SHAPES],
@@ -88,6 +92,8 @@ pub struct Gpu {
     ps_up: ID3D11PixelShader,
     ps_glass: ID3D11PixelShader,
     sampler: ID3D11SamplerState,
+    /// the glass pass only rasterizes the pixels the shapes can reach
+    scissor: ID3D11RasterizerState,
     cb_frame: ID3D11Buffer,
     cb_blur: ID3D11Buffer,
 }
@@ -111,15 +117,21 @@ pub struct Backdrop {
     chain: Vec<Target>,
 }
 
-/// The swap chain shown on a plate window.
+/// The swap chain shown on a plate window. It only covers the part of the window
+/// the glass can reach (shapes plus shadow), placed there by the visual's offset.
 pub struct Presenter {
     width: u32,
     height: u32,
+    /// top-left of the swap chain in the plate window (px)
+    offset: (i32, i32),
     swap: IDXGISwapChain1,
     rtv: Option<ID3D11RenderTargetView>,
     _target: IDCompositionTarget,
-    _visual: IDCompositionVisual,
+    visual: IDCompositionVisual,
 }
+
+/// A rectangle in plate window pixels: left, top, right, bottom.
+pub type PxRect = [i32; 4];
 
 fn compile(source: &str, entry: PCSTR, target: PCSTR) -> Result<ID3DBlob> {
     let mut code: Option<ID3DBlob> = None;
@@ -227,6 +239,16 @@ impl Gpu {
             let mut sampler = None;
             device.CreateSamplerState(&sampler_desc, Some(&mut sampler))?;
 
+            let raster_desc = D3D11_RASTERIZER_DESC {
+                FillMode: D3D11_FILL_SOLID,
+                CullMode: D3D11_CULL_NONE,
+                DepthClipEnable: true.into(),
+                ScissorEnable: true.into(),
+                ..Default::default()
+            };
+            let mut scissor = None;
+            device.CreateRasterizerState(&raster_desc, Some(&mut scissor))?;
+
             let cb = |size: usize| -> Result<ID3D11Buffer> {
                 let desc = D3D11_BUFFER_DESC {
                     ByteWidth: size.div_ceil(16) as u32 * 16,
@@ -252,6 +274,7 @@ impl Gpu {
                 ps_up,
                 ps_glass,
                 sampler: sampler.ok_or("no sampler")?,
+                scissor: scissor.ok_or("no rasterizer state")?,
                 cb_frame,
                 cb_blur,
             })
@@ -361,10 +384,13 @@ impl Gpu {
         })
     }
 
-    pub fn presenter(&self, hwnd: HWND, width: u32, height: u32) -> Result<Presenter> {
+    /// A swap chain for the plate window, covering `area` (window px) of it.
+    pub fn presenter(&self, hwnd: HWND, area: PxRect) -> Result<Presenter> {
+        let width = (area[2] - area[0]).max(1) as u32;
+        let height = (area[3] - area[1]).max(1) as u32;
         let desc = DXGI_SWAP_CHAIN_DESC1 {
-            Width: width.max(1),
-            Height: height.max(1),
+            Width: width,
+            Height: height,
             Format: DXGI_FORMAT_B8G8R8A8_UNORM,
             SampleDesc: DXGI_SAMPLE_DESC {
                 Count: 1,
@@ -384,15 +410,18 @@ impl Gpu {
             let target = self.dcomp.CreateTargetForHwnd(hwnd, true)?;
             let visual = self.dcomp.CreateVisual()?;
             visual.SetContent(&swap)?;
+            visual.SetOffsetX2(area[0] as f32)?;
+            visual.SetOffsetY2(area[1] as f32)?;
             target.SetRoot(&visual)?;
             self.dcomp.Commit()?;
             let mut presenter = Presenter {
-                width: width.max(1),
-                height: height.max(1),
+                width,
+                height,
+                offset: (area[0], area[1]),
                 swap,
                 rtv: None,
                 _target: target,
-                _visual: visual,
+                visual,
             };
             self.bind_back_buffer(&mut presenter)?;
             Ok(presenter)
@@ -410,8 +439,19 @@ impl Gpu {
         Ok(())
     }
 
-    pub fn resize(&self, presenter: &mut Presenter, width: u32, height: u32) -> Result<()> {
-        let (width, height) = (width.max(1), height.max(1));
+    /// Moves / resizes the swap chain to cover `area` (window px) of the plate.
+    pub fn resize(&self, presenter: &mut Presenter, area: PxRect) -> Result<()> {
+        let offset = (area[0], area[1]);
+        if presenter.offset != offset {
+            unsafe {
+                presenter.visual.SetOffsetX2(offset.0 as f32)?;
+                presenter.visual.SetOffsetY2(offset.1 as f32)?;
+                self.dcomp.Commit()?;
+            }
+            presenter.offset = offset;
+        }
+        let width = (area[2] - area[0]).max(1) as u32;
+        let height = (area[3] - area[1]).max(1) as u32;
         if presenter.width == width && presenter.height == height {
             return Ok(());
         }
@@ -449,6 +489,7 @@ impl Gpu {
 
             self.ctx
                 .IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            self.ctx.RSSetState(None);
             self.ctx.VSSetShader(&self.vs, None);
             self.ctx
                 .PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
@@ -495,18 +536,29 @@ impl Gpu {
         Ok(())
     }
 
-    /// Draws the glass shapes onto the plate and presents it.
+    /// Draws the glass shapes onto the plate and presents it. Only `reach` (window px)
+    /// is rasterized: outside it every pixel is transparent (the clear colour).
     pub fn draw(
         &self,
         presenter: &Presenter,
         backdrop: &Backdrop,
         frame: &FrameConstants,
+        reach: PxRect,
     ) -> Result<()> {
         let Some(rtv) = &presenter.rtv else {
             return Ok(());
         };
+        let mut frame = *frame;
+        frame.surface_offset = [presenter.offset.0 as f32, presenter.offset.1 as f32];
+        let clip = |v: i32, max: u32| v.clamp(0, max as i32);
+        let scissor = windows::Win32::Foundation::RECT {
+            left: clip(reach[0] - presenter.offset.0, presenter.width),
+            top: clip(reach[1] - presenter.offset.1, presenter.height),
+            right: clip(reach[2] - presenter.offset.0, presenter.width),
+            bottom: clip(reach[3] - presenter.offset.1, presenter.height),
+        };
         unsafe {
-            self.write_buffer(&self.cb_frame, frame)?;
+            self.write_buffer(&self.cb_frame, &frame)?;
             self.ctx.ClearRenderTargetView(rtv, &[0.0, 0.0, 0.0, 0.0]);
             self.ctx
                 .OMSetRenderTargets(Some(&[Some(rtv.clone())]), None);
@@ -518,6 +570,8 @@ impl Gpu {
             }]));
             self.ctx
                 .IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            self.ctx.RSSetState(&self.scissor);
+            self.ctx.RSSetScissorRects(Some(&[scissor]));
             self.ctx.VSSetShader(&self.vs, None);
             self.ctx.PSSetShader(&self.ps_glass, None);
             self.ctx

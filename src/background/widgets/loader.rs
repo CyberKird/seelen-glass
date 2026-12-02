@@ -20,7 +20,7 @@ use crate::{
     utils::lock_free::SyncHashMap,
     widgets::{
         WidgetWebviewLabel,
-        manager::{GAME_MODE_ACTIVE, WIDGET_MANAGER},
+        manager::WIDGET_MANAGER,
         notify_widget_statuses_change,
         webview::{self, WidgetWebview},
     },
@@ -208,6 +208,13 @@ impl WidgetPod {
         self.window.is_some() && self.status() == &WidgetStatus::Ready
     }
 
+    /// Whether the widget window exists and is shown on screen right now.
+    pub fn is_visible(&self) -> bool {
+        self.window.as_ref().is_some_and(|window| {
+            webview::native_window(&window.0).is_ok_and(|native| native.is_visible())
+        })
+    }
+
     pub fn soft_restart(&mut self) {
         if self.window.is_none() {
             // Pod was never started; leave it in Pending so run() can initialize it.
@@ -248,12 +255,8 @@ impl WidgetPod {
                     WIDGET_MANAGER.deployments.get(&label.widget_id, |deploy| {
                         deploy.kill_pod(&label);
                         deploy.reconcile();
-                        // suspend_all() destroys every widget when game mode starts; respawning
-                        // here would bring them back on top of the game. resume_all() starts
-                        // them again once game mode ends.
-                        if !deploy.definition.lazy
-                            && !GAME_MODE_ACTIVE.load(std::sync::atomic::Ordering::Acquire)
-                        {
+                        // non lazy widgets are the shell: always bring them back
+                        if !deploy.definition.lazy {
                             deploy.start_all_webviews();
                         }
                     });
