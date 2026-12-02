@@ -121,6 +121,10 @@ input[type="search"]::-webkit-search-cancel-button:hover {
   --glass-spring-sheet: linear(0, 0.0161, 0.058, 0.1179, 0.1891, 0.2666, 0.3464, 0.4254, 0.5014, 0.5728, 0.6387, 0.6985, 0.752, 0.7991, 0.8401, 0.8753, 0.9052, 0.9302, 0.9508, 0.9675, 0.9809, 0.9914, 0.9994, 1.0054, 1.0096, 1.0124, 1.0142, 1.015, 1.0152, 1.0148, 1.0141, 1.0131, 1.012, 1.0109, 1.0096, 1.0085, 1.0073, 1.0062, 1.0053, 1.0044, 1);
   --glass-spring-sheet-ms: 380ms;
   --glass-spring-sheet-k: 19.843 0.8;
+  // menu: a context menu pours out of the dock: small, quick, a hint of overshoot (zeta 0.74, 230 ms, peak 1.032)
+  --glass-spring-menu: linear(0, 0.0181, 0.0654, 0.1328, 0.2129, 0.2996, 0.3883, 0.4753, 0.5581, 0.635, 0.7048, 0.7668, 0.8211, 0.8676, 0.9067, 0.9391, 0.9652, 0.9859, 1.0017, 1.0135, 1.0217, 1.0271, 1.0302, 1.0315, 1.0313, 1.0301, 1.0282, 1.0258, 1.0231, 1.0203, 1.0175, 1.0149, 1.0124, 1.0101, 1.008, 1.0062, 1.0047, 1.0034, 1.0023, 1.0014, 1);
+  --glass-spring-menu-ms: 230ms;
+  --glass-spring-menu-k: 34.771 0.74;
   // exit: hover UI that goes away (dock auto-hide, the poured preview card) accelerates out and is
   // gone in a blink, no spring: leaving has to feel as instant as the native taskbar, next to the
   // springy show. Not a spring on purpose: the glass engine replays this bezier as it is.

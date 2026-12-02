@@ -21,8 +21,8 @@ use seelen_core::{
     handlers::SeelenEvent,
     resource::ResourceId,
     state::{
-        Alignment, WidgetDebugInfo, WidgetInstanceMode, WidgetStatus, WidgetTriggerPayload,
-        context_menu::ContextMenu, dialog::Dialog,
+        Alignment, TriggerSource, WidgetDebugInfo, WidgetInstanceMode, WidgetStatus,
+        WidgetTriggerPayload, context_menu::ContextMenu, dialog::Dialog,
     },
     system_state::{AppBarEdge, WindowHandle, WindowIdentity, ZOrder},
 };
@@ -229,10 +229,27 @@ impl crate::tauri_handlers::Handlers {
         // A menu may carry `meta.anchor` ({ x, y } physical px): it opens at that point instead of
         // the cursor, e.g. a dock menu resting on the dock's edge right over the clicked icon.
         if let Some(anchor) = menu.meta.as_ref().and_then(|m| m.0.get("anchor")) {
-            let axis = |k: &str| anchor.get(k).and_then(|v| v.as_f64()).map(|v| v.round() as i32);
+            let axis = |k: &str| {
+                anchor
+                    .get(k)
+                    .and_then(|v| v.as_f64())
+                    .map(|v| v.round() as i32)
+            };
             if let (Some(x), Some(y)) = (axis("x"), axis("y")) {
                 payload.desired_position = Some(Point::new(x, y));
             }
+        }
+
+        // `meta.prewarm`: only creates the menu window ahead of use (empty, hides itself): as a hover
+        // popup it never takes the focus
+        if menu
+            .meta
+            .as_ref()
+            .and_then(|m| m.0.get("prewarm"))
+            .and_then(|v| v.as_bool())
+            == Some(true)
+        {
+            payload.source = Some(TriggerSource::Hover);
         }
 
         payload.add_custom_arg("menu", serde_json::to_value(menu)?);

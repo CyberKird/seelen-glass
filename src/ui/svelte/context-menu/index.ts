@@ -12,10 +12,20 @@ const root = document.getElementById("root")!;
 // window grew by a menu height on every open and the menu floated above the dock. Margins stay
 // inside the frame (flow-root), so the room kept for the spring overshoot still counts.
 const frame = document.createElement("div");
+frame.className = "context-menu-frame";
 frame.style.display = "flow-root";
 frame.style.overflow = "clip";
 frame.style.width = "fit-content";
 root.appendChild(frame);
+// The shared popover rule (body transparent and not scrollable, #root sized to its content) only
+// matches a popover that is a direct child of #root, so the frame needs the same here: without it
+// the body painted the theme background around the menu, the window kept a stale width and the
+// page could show default scrollbars.
+document.body.style.backgroundColor = "transparent";
+document.body.style.overflow = "hidden";
+root.style.width = "min-content";
+root.style.height = "min-content";
+root.style.overflow = "hidden";
 
 await Widget.self.init({
   autoSizeByContent: root,

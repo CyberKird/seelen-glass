@@ -14,8 +14,6 @@
     visiblePreviewTargets,
   } from "./livePreview.ts";
 
-  /** Surfaces are released if the hide fade did not reach opacity 0 by then (no animation). */
-  const HIDE_RELEASE_MS = 250;
   /** Closest a poured card comes to the edges of its stage (CSS px). */
   const STAGE_EDGE = 8;
   /** Keeps the card's base on the pill's flat top, clear of its rounded ends (CSS px). */
@@ -39,7 +37,6 @@
   let candidates: LivePreviewFrame["targets"] = [];
   let viewport: PreviewRect = { left: 0, top: 0, right: 0, bottom: 0 };
   let frame = 0;
-  let releaseTimer: ReturnType<typeof setTimeout> | undefined;
   /**
    * DWM shows a new picture in the next composition, the webview its new title ~2 frames later: new
    * windows wait two frames so picture and title change together.
@@ -76,7 +73,6 @@
   function release(): void {
     cancelAnimationFrame(frame);
     frame = 0;
-    clearTimeout(releaseTimer);
     live.clear();
   }
 
@@ -237,7 +233,6 @@
     observer.observe(container);
     observer.observe(list);
     const unsubscribe = widget.onVisibilityChange((visible) => {
-      clearTimeout(releaseTimer);
       if (visible) {
         invalidate();
         reportCard();
@@ -246,10 +241,10 @@
       placedLeft = null;
       shownWindows = "";
       reportCard();
-      schedule();
-      releaseTimer = setTimeout(() => {
-        if (!widget.visible) release();
-      }, HIDE_RELEASE_MS);
+      // The live pictures go at once, in the frame the card starts leaving: DWM shows them at its
+      // own latency, so a picture that followed the sinking card stayed 1-2 frames after the glass
+      // and the dock had gone (a ghost). The card is only glass and a title for its 90 ms exit.
+      release();
     });
     return () => {
       observer.disconnect();

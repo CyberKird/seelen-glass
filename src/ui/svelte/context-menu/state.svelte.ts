@@ -9,7 +9,15 @@ let owner = $state<string | null>(null);
 let forwardTo = $state<string | null>(null);
 
 Widget.self.onTrigger(({ customArgs }) => {
-  data = (customArgs?.menu as any) || null;
+  const menu = (customArgs?.menu as any) || null;
+  // a prewarm only creates this window ahead of the first use (see weg/dockMenu.anchor.ts): it
+  // shows nothing (empty menu) and goes away as soon as the shared popup logic has shown it
+  if (menu?.meta?.prewarm) {
+    data = null;
+    setTimeout(() => Widget.self.hide(), 60);
+    return;
+  }
+  data = menu;
   owner = (customArgs?.owner as any) || null;
   forwardTo = (customArgs?.forwardTo as any) || null;
 });

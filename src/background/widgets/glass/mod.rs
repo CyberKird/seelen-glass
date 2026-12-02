@@ -38,15 +38,14 @@ use windows::{
             EVENT_OBJECT_HIDE, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND,
             EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND,
             EVENT_SYSTEM_MOVESIZESTART, EnumWindows, GA_ROOT, GW_HWNDNEXT, GWL_EXSTYLE,
-            GetAncestor, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
-            GetWindowThreadProcessId, HWND_NOTOPMOST, IsIconic, IsWindow, IsWindowVisible,
-            IsZoomed, LWA_ALPHA, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx,
-            OBJID_WINDOW, PM_REMOVE, PeekMessageW, PostThreadMessageW, QS_ALLINPUT,
-            RegisterClassExW, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
-            SWP_NOSIZE, SetLayeredWindowAttributes, SetWindowPos, ShowWindow, TranslateMessage,
-            WINEVENT_OUTOFCONTEXT, WM_APP, WM_QUIT, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-            WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-            WS_POPUP,
+            GetAncestor, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
+            HWND_NOTOPMOST, IsIconic, IsWindow, IsWindowVisible, LWA_ALPHA, MSG,
+            MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, OBJID_WINDOW, PM_REMOVE,
+            PeekMessageW, PostThreadMessageW, QS_ALLINPUT, RegisterClassExW, SW_HIDE, SW_SHOWNA,
+            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SetLayeredWindowAttributes,
+            SetWindowPos, ShowWindow, TranslateMessage, WINEVENT_OUTOFCONTEXT, WM_APP, WM_QUIT,
+            WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+            WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
         },
     },
     core::{BOOL, w},
@@ -238,6 +237,12 @@ struct Surface {
     layer_at: Instant,
     /// a capture for this surface is queued on the capture thread
     capture_pending: bool,
+    /// when the pending capture was queued: a capture that never comes back is given up
+    capture_at: Instant,
+    /// logged once, when its first frame reaches the screen
+    ever_shown: bool,
+    /// captures in a row that returned no pixels (logged, so a dead backdrop shows in the log)
+    capture_failures: u32,
     /// outline of the glass this one is melted into, as last drawn
     fusion: Vec<f32>,
     /// the backdrop is a flat stand-in until the first capture arrives
@@ -267,6 +272,9 @@ struct Engine {
     /// average colour (and channel order) of the last capture: the stand-in
     /// backdrop of a glass that appears before its own first capture
     tone: Option<([u8; 4], bool)>,
+    /// a capture never came back: the capture thread is replaced once (see `tick`)
+    capture_stuck: bool,
+    capture_respawned: bool,
     /// backdrop sampling while it changes and the slowest one while it does not (liquid-glass.ini)
     fast_interval: Duration,
     idle_max: Duration,
@@ -318,42 +326,6 @@ fn checksum(pixels: &[u8]) -> u64 {
     hash ^ pixels.len() as u64
 }
 
-fn is_fullscreen_foreground(own_pid: u32, near: HWND) -> bool {
-    unsafe {
-        let fg = GetForegroundWindow();
-        if fg.0.is_null() {
-            return false;
-        }
-        let mut pid = 0;
-        GetWindowThreadProcessId(fg, Some(&mut pid));
-        if pid == own_pid {
-            return false;
-        }
-        let monitor = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
-        if monitor != MonitorFromWindow(near, MONITOR_DEFAULTTONEAREST) {
-            return false;
-        }
-        let mut info = MONITORINFO {
-            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
-            return false;
-        }
-        let mut rect = RECT::default();
-        if GetWindowRect(fg, &mut rect).is_err() {
-            return false;
-        }
-        // a maximized window overhangs the monitor by its invisible frame: that is
-        // not fullscreen, the shell bars are still on screen above it
-        if IsZoomed(fg).as_bool() {
-            return false;
-        }
-        let m = info.rcMonitor;
-        rect.left <= m.left && rect.top <= m.top && rect.right >= m.right && rect.bottom >= m.bottom
-    }
-}
-
 impl Engine {
     fn new() -> Result<Self> {
         let gpu = Gpu::new()?;
@@ -383,6 +355,8 @@ impl Engine {
             lead: Duration::ZERO,
             fuse_px: DEFAULT_FUSE_PX,
             tone: None,
+            capture_stuck: false,
+            capture_respawned: false,
             fast_interval: Duration::ZERO,
             idle_max: Duration::ZERO,
         };
@@ -508,6 +482,9 @@ impl Engine {
                         shown: false,
                         layer_at: now,
                         capture_pending: false,
+                        capture_at: now,
+                        capture_failures: 0,
+                        ever_shown: false,
                         fusion: Vec::new(),
                         placeholder: false,
                         idle_interval: SLOW_INTERVAL,
@@ -604,8 +581,22 @@ impl Engine {
         };
         surface.capture_pending = false;
         let Some(frame) = result.frame else {
+            surface.capture_failures += 1;
+            if surface.capture_failures <= 3 || surface.capture_failures % 100 == 0 {
+                let r = result.region;
+                log::warn!(
+                    "liquid glass: capture for {:#x} returned no pixels ({} in a row, region {},{} {}x{})",
+                    result.key,
+                    surface.capture_failures,
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top
+                );
+            }
             return Ok(());
         };
+        surface.capture_failures = 0;
         let region_changed = !rect_eq(&result.region, &surface.region);
         let sum = checksum(&frame.pixels);
         if sum == surface.checksum && !region_changed && surface.backdrop.is_some() {
@@ -636,7 +627,6 @@ impl Engine {
 
     /// Runs every surface that is due and returns when the next one is due.
     fn tick(&mut self) -> Option<Instant> {
-        let own_pid = unsafe { GetCurrentProcessId() };
         let mut next: Option<Instant> = None;
         let keys: Vec<isize> = self.surfaces.keys().copied().collect();
         let mut needs_exclusions = false;
@@ -684,7 +674,7 @@ impl Engine {
         let placed: HashMap<isize, Placed> = self
             .surfaces
             .iter()
-            .filter_map(|(key, surface)| Some((*key, place(surface, now, self.lead, own_pid)?)))
+            .filter_map(|(key, surface)| Some((*key, place(surface, now, self.lead)?)))
             .collect();
         let fusions = fuse(&placed, self.fuse_px);
 
@@ -701,7 +691,37 @@ impl Engine {
                 }
             }
         }
+        if self.capture_stuck && !self.capture_respawned {
+            // the magnifier thread hangs: start a fresh one (once; the old one is left behind)
+            self.capture_respawned = true;
+            let render_thread = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
+            match CaptureWorker::spawn(render_thread, WM_GLASS_WAKE) {
+                Ok(worker) => {
+                    log::warn!("liquid glass: capture thread replaced");
+                    self.capture = worker;
+                    for surface in self.surfaces.values_mut() {
+                        surface.capture_pending = false;
+                    }
+                }
+                Err(err) => {
+                    log::error!("liquid glass: capture thread could not be replaced: {err}")
+                }
+            }
+        }
+        self.capture_stuck = false;
         next
+    }
+
+    /// A glass that was reported but is not on screen (its window is still hidden, off screen,
+    /// cloaked or under a fullscreen app) can come on screen without any event reaching this
+    /// thread (a move, an uncloak, a fullscreen app leaving fullscreen): look again shortly,
+    /// often right after the report (startup, a widget opening), then once a second.
+    fn waiting(surface: &Surface, now: Instant) -> Option<Instant> {
+        let reported = surface.layer.shapes.iter().any(|s| s.opacity > 0.01);
+        reported.then(|| {
+            let fresh = now.duration_since(surface.layer_at) < Duration::from_secs(5);
+            now + Duration::from_millis(if fresh { 200 } else { 1000 })
+        })
     }
 
     fn hide(surface: &mut Surface) {
@@ -725,7 +745,7 @@ impl Engine {
 
         let Some(placed) = placed else {
             Self::hide(surface);
-            return Ok(None);
+            return Ok(Self::waiting(surface, now));
         };
         let rect = placed.rect;
         let width = (rect.right - rect.left).max(1) as u32;
@@ -756,7 +776,7 @@ impl Engine {
                 self.animating = true;
                 return Ok(Some(now));
             }
-            return Ok(None);
+            return Ok(Self::waiting(surface, now));
         }
         let fused = shapes.iter().any(|(_, _, f)| f.is_some());
         let appearing = !surface.shown;
@@ -991,6 +1011,14 @@ impl Engine {
         let region_changed = !rect_eq(&region, &surface.region);
         // a slide stays inside what was read before it, except a glide to somewhere new
         let outgrown = moving && !surface.placeholder && !rect_within(&region, &surface.region);
+        if surface.capture_pending
+            && now.duration_since(surface.capture_at) > Duration::from_secs(3)
+        {
+            // a magnifier read that never came back must not freeze this glass forever
+            log::warn!("liquid glass: capture for {key:#x} did not come back in 3 s, asking again");
+            surface.capture_pending = false;
+            self.capture_stuck = true;
+        }
         let capture_due = !surface.capture_pending
             && (surface.backdrop.is_none()
                 || outgrown
@@ -1002,6 +1030,7 @@ impl Engine {
                 excluded: self.excluded.clone(),
             });
             surface.capture_pending = queued;
+            surface.capture_at = now;
             let interval = if now.duration_since(surface.last_change) < FAST_WINDOW {
                 self.fast_interval
             } else {
@@ -1016,8 +1045,16 @@ impl Engine {
         // A glass that appears for the first time (a popup opening) has no backdrop
         // until its first capture lands (~30 ms and more): draw it meanwhile over the
         // average colour of the last capture, so its content never shows without glass.
+        // No capture has ever worked (they fail, or the first one hangs): a neutral stand-in,
+        // so the glass is at least there (bevel, tint, light) until a real backdrop arrives.
+        let no_backdrop_yet = surface.capture_failures >= 2
+            || (surface.capture_pending
+                && now.duration_since(surface.capture_at) > Duration::from_secs(1));
+        let tone = self
+            .tone
+            .or_else(|| no_backdrop_yet.then_some(([128, 128, 128, 255], false)));
         if surface.backdrop.is_none() {
-            if let Some((tone, rgba)) = self.tone {
+            if let Some((tone, rgba)) = tone {
                 let backdrop = self.gpu.backdrop(1, 1, rgba)?;
                 self.gpu.upload(&backdrop, &tone)?;
                 surface.backdrop = Some(backdrop);
@@ -1082,6 +1119,15 @@ impl Engine {
                 unsafe {
                     let _ = ShowWindow(surface.plate, SW_SHOWNA);
                 }
+                if surface.presenter.is_some() && !surface.ever_shown {
+                    surface.ever_shown = true;
+                    log::debug!(
+                        "liquid glass: {key:#x} first frame on screen ({}x{}, area {:?})",
+                        width,
+                        height,
+                        area
+                    );
+                }
                 surface.shown = true;
                 self.excluded_at = None;
             }
@@ -1132,14 +1178,15 @@ struct Fusion {
 }
 
 /// Snapshot of a surface on screen, or `None` when it is not visible.
-fn place(surface: &Surface, now: Instant, lead: Duration, own_pid: u32) -> Option<Placed> {
+/// Visibility is the widget's own decision (Seelen hides the shell over fullscreen apps and the
+/// reporter drops faded shapes): the engine does not second-guess it. It used to hide the glass
+/// whenever the foreground window covered the monitor, which left icons without glass when the
+/// shell stayed up (a fullscreen tool window or overlay that Seelen rightly ignores).
+fn place(surface: &Surface, now: Instant, lead: Duration) -> Option<Placed> {
     let webview = surface.webview;
     let mut rect = RECT::default();
     unsafe {
-        if !IsWindowVisible(webview).as_bool()
-            || IsIconic(webview).as_bool()
-            || is_fullscreen_foreground(own_pid, webview)
-        {
+        if !IsWindowVisible(webview).as_bool() || IsIconic(webview).as_bool() {
             return None;
         }
         GetWindowRect(webview, &mut rect).ok()?;

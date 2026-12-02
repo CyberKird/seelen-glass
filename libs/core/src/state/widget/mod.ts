@@ -25,6 +25,8 @@ import { emit, listen } from "@tauri-apps/api/event";
 
 /** Broadcast when a shell surface opens, so the one open before it closes at once (no two flyouts). */
 const POPUP_OPENED_EVENT = "seelen-glass://popup-opened";
+/** A focus loss this soon after a click trigger belongs to that click (see lastClickTriggerAt). */
+const REFOCUS_GRACE_MS = 400;
 const CONTEXT_MENU_WIDGET_ID = "@seelen/context-menu";
 const WEG_PREVIEW_WIDGET_ID = "@seelen/weg-preview";
 
@@ -87,6 +89,12 @@ export class Widget extends WidgetBasics {
   }
 
   private hoverArea: ((window: Rect) => Rect) | null = null;
+  /**
+   * When the last click trigger arrived. A click that re-opens a popup somewhere else (a right
+   * click on another dock icon while its menu is open) first moves the focus to the clicked
+   * surface; that focus loss reaches us after the new trigger and must not close the popup again.
+   */
+  private lastClickTriggerAt = -Infinity;
 
   /**
    * Narrows what keeps a hovered popup open to a part of its window, e.g. a card that moves
@@ -160,6 +168,7 @@ export class Widget extends WidgetBasics {
 
     this.onTrigger(async ({ desiredPosition, alignX, alignY, source, anchorRect }) => {
       const hover = source === TriggerSource.Hover;
+      if (!hover) this.lastClickTriggerAt = performance.now();
       // Hovering again (e.g. another anchor) updates the popup instead of closing it.
       if (toggleOnTrigger && !hover && this.visible) {
         await this.hide();
@@ -230,12 +239,23 @@ export class Widget extends WidgetBasics {
       }
     });
 
+    let focusedNow = false;
     const hideDelayed = debounce(() => {
+      // the focus loss may belong to the click that just re-triggered this popup (see
+      // lastClickTriggerAt): look again once that click had time to give the focus back
+      const left = REFOCUS_GRACE_MS - (performance.now() - this.lastClickTriggerAt);
+      if (left > 0) {
+        setTimeout(() => {
+          if (!focusedNow) this.hide();
+        }, left);
+        return;
+      }
       this.hide();
     }, 100);
 
     subscribe(SeelenEvent.GlobalFocusChanged, ({ payload: focused }) => {
       if (focused.id !== this.windowId && focused.ownerId !== this.windowId) {
+        focusedNow = false;
         if (wasFocused) {
           hideDelayed();
         }
@@ -243,6 +263,7 @@ export class Widget extends WidgetBasics {
         return;
       }
 
+      focusedNow = true;
       wasFocused = true;
       hideDelayed.cancel();
     });
